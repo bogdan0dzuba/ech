@@ -70,7 +70,7 @@ function StuckArticles({ items }: { items: StuckArticle[] }) {
     <details data-role="stuck-articles">
       <summary><b>Какие статьи Google не взял</b> ({items.length})</summary>
       <div className="stack small" style={{ marginTop: 8 }}>
-        {items.some((a) => a.blog) && <p className="muted">Вышедшие статьи блога на поддомене Echo AI не переписывает, и в списках ниже их нет. Помогут ссылки на них с сайта. Самые слабые статьи можно снять.</p>}
+        {items.some((a) => a.blog) && <p className="muted">Вышедшие статьи блога на поддомене Echo AI не переписывает, и в списках ниже их нет. Помогут ссылки на них с сайта.</p>}
         <ul className="stack" style={{ margin: 0, paddingLeft: 18 }}>
           {items.map((a) => (
             <li key={a.url} style={{ overflowWrap: "anywhere" }}>

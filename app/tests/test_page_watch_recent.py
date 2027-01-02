@@ -483,12 +483,12 @@ def test_team_is_not_told_to_rewrite_the_blog(blogger, db, ggw):  # noqa: F811
     db.commit()
     blog_pass(db, blogger, ggw, 6)
     said = str(scan_text())
-    assert "страниц 6. Это статьи блога: поставить на них ссылки с сайта, слабые снять" in said
+    assert "страниц 6. Это статьи блога, их не правим: поставить на них ссылки с сайта. Возобновим" in said
     assert "Улучшить" not in said and "Возобновим сами, когда Google их возьмет." in said
     article(db, blogger, "/p0/", 14)
     db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/p0/").values(bucket="not_crawled"))
     db.commit()
-    assert "страниц 7. Те, что на сайте, улучшить. На статьи блога поставить ссылки" in str(scan_text())
+    assert "страниц 7. Те, что на сайте, улучшить. Статьи блога не правим: поставить" in str(scan_text())
 
 
 def test_blog_of_the_former_subdomain_does_not_count(blogger, db, ggw):  # noqa: F811

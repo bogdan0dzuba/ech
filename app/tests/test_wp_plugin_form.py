@@ -313,7 +313,8 @@ def ld(single, **more):
 @pytest.mark.parametrize("other", [
     '<div itemscope itemtype="https://schema.org/Article">',
     "<article itemtype='http://schema.org/BlogPosting' itemscope>",
-    "<main class=x itemtype=https://schema.org/NewsArticle>", '<div title="a > b" typeof="schema:TechArticle">',
+    "<main class=x itemtype=https://schema.org/NewsArticle>", '<div title="a > b" itemtype="https://schema.org/TechArticle">',
+    '<script type="application/ld+json">{"@type": "schema:Article"}</script>',
     '<script type="application/ld+json">{"@type": "Article"}</script>',
     "<script class='seo' type='application/ld+json'>\n"
     "{\"@graph\":[{\"@type\" : [\"WebPage\", \"BlogPosting\"]}]}</script>",
@@ -338,6 +339,8 @@ def test_article_markup_stands_right_after_the_text(near):
     place = "<!-- echo-ai-connect: description -->"
     assert php(marked=page_)["out"] == page_.replace("{end}", OUR_LD).replace("{place}", place)
     assert php(marked=page_, whole=False)["out"] == page_.replace("{end}", "").replace("{place}", place)
+    in_js = '<script>var post = {"html":"<p>Т<\\/p><!-- echo-ai-connect: \\"article\\/\\" -->"}</script>'
+    assert php(marked=in_js + page_)["out"] == in_js + page_.replace("{end}", OUR_LD).replace("{place}", place)
     twice = php(marked=page_ + "{end}")["out"]
     assert twice == page_.replace("{end}", OUR_LD).replace("{place}", place)  # тема вывела текст дважды
 
@@ -350,7 +353,7 @@ def test_article_markup_goes_to_the_head_when_the_theme_shows_the_text_by_itself
 
 
 def test_only_the_text_of_this_very_post_gets_the_place():
-    mark = "<p>Т</p>\n<!-- echo-ai-connect: article -->"
+    mark = '<p>Т</p>\n<!-- echo-ai-connect: "article/" -->'
     assert php(content="<p>Т</p>")["out"] == mark
     assert php(content="<p>Т</p>", now=6)["out"] == "<p>Т</p>"  # похожая статья под текстом
     assert php(content="<p>Т</p>", loop=False)["out"] == "<p>Т</p>"  # SEO-плагин собирает описание
@@ -371,6 +374,8 @@ def test_article_markup_names_the_article_its_dates_and_the_company():
                    "image": "https://site.example/a.jpg"}
     plain = ld({"post_excerpt": ""}, db=db, display_name="Прежнее название")  # сайт переименовали после подключения
     assert plain["author"] == site and not {"description", "image", "datePublished", "dateModified"} & set(plain)
+    title = "Кухни «Вега» & Ко"  # новое название вписали в «Ник», как советует плагин
+    assert ld({}, db=db, display_name=title, nickname=title)["author"] == site
     anna = ld({}, db=db, display_name="Анна Петрова", nickname="Анна Петрова")  # имя вписал администратор
     assert anna["author"] == {"@type": "Person", "name": "Анна Петрова"} and anna["publisher"] == site
 

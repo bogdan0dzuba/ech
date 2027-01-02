@@ -638,7 +638,8 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
  * Начинаем последними и заканчиваем первыми: плагины кеша и сжатия получают страницу уже готовой.
  */
 const ECHO_AI_CONNECT_PLACE = '<!-- echo-ai-connect: description -->';
-const ECHO_AI_CONNECT_ARTICLE = '<!-- echo-ai-connect: article -->';
+// кавычка и черта не случайны: тема, которая кладет текст статьи в JSON внутри script, их закодирует, и метка там не сработает
+const ECHO_AI_CONNECT_ARTICLE = '<!-- echo-ai-connect: "article/" -->';
 
 add_action('template_redirect', 'echo_ai_connect_description', PHP_INT_MAX);
 function echo_ai_connect_description() {
@@ -694,7 +695,7 @@ function echo_ai_connect_article($post, $about) {
     $site = array('@type' => 'Organization', 'name' => echo_ai_connect_name(), 'url' => home_url('/'));
     $name = (string) get_the_author_meta('display_name', $post->post_author);
     // имя, которое администратор вписал в поле «Ник», это человек; иначе автором стоит название сайта, возможно прежнее
-    $person = $name !== '' && $name === (string) get_the_author_meta('nickname', $post->post_author);
+    $person = $name !== '' && $name !== $site['name'] && $name === (string) get_the_author_meta('nickname', $post->post_author);
     $link = get_permalink($post);
     $article = array(
         '@context' => 'https://schema.org',
@@ -723,15 +724,18 @@ function echo_ai_connect_article($post, $about) {
     return is_string($json) ? $json : '';
 }
 
-/** Есть ли на странице разметка статьи от темы или другого плагина. Страницу разобрать не вышло: считаем, что есть. */
+/**
+ * Есть ли на странице разметка статьи от темы или другого плагина: те же виды, что понимает Метрика и ищет сервер
+ * (audit_crawl.ARTICLE_TYPES). Страницу разобрать не вышло: считаем, что есть.
+ */
 function echo_ai_connect_has_article($page) {
-    $types = '(?:[a-z]*Article|(?:Live)?BlogPosting|SocialMediaPosting)';
-    $tag = '~<[a-z](?:[^>"\']|"[^"]*"|\'[^\']*\')*?\s(?:itemtype|typeof)\s*=\s*(?:"[^"]*|\'[^\']*|[^\s>"\']*)\b' . $types . '\b~i';
+    $types = '(?:Article|BlogPosting|NewsArticle|TechArticle)';
+    $tag = '~<[a-z](?:[^>"\']|"[^"]*"|\'[^\']*\')*?\sitemtype\s*=\s*(?:"[^"]*|\'[^\']*|[^\s>"\']*)\b' . $types . '\b~i';
     if (preg_match($tag, $page) !== 0 || preg_match_all('~<script\b[^>]*ld\+json[^>]*>(.*?)</script~is', $page, $found) === false) {
         return true;
     }
     foreach ($found[1] as $json) {
-        if (preg_match('~"@type"\s*:\s*(?:\[[^\]]*)?"(?:https?:\\\\?/\\\\?/schema\.org\\\\?/)?' . $types . '"~i', $json) !== 0) {
+        if (preg_match('~"@type"\s*:\s*(?:\[[^\]]*)?"(?:schema:|https?:\\\\?/\\\\?/schema\.org\\\\?/)?' . $types . '"~i', $json) !== 0) {
             return true;
         }
     }

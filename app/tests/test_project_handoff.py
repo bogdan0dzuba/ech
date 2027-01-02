@@ -1,18 +1,21 @@
 """Передача проекта сотруднику: меняется только владелец, личные доступы прежнего сотрудника не переходят."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from threading import Barrier
 from time import sleep
 from uuid import UUID, uuid4
 
 import pytest
 from helpers import ORIGIN, state_of
-from notify_support import make_user
+from notify_support import configure_bot, make_chat, make_user
 from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 from test_admin_ai_keys import staff_user
 from test_client_payments import boss, cid, petr, stale  # noqa: F401
 from test_google import genv, ggw  # noqa: F401
-from test_person_locks import paused_at, until_waits
+from test_notify_report import tgw  # noqa: F401
+from test_person_locks import act, meet, paused_at, until_waits
+from test_report_topic import GROUP, forum
 
 from echo_api import (
     access_invites,
@@ -22,6 +25,8 @@ from echo_api import (
     github_app,
     projects,
     repo_access,
+    report_topic,
+    site_report,
     site_setup,
     support,
     team_project,
@@ -753,3 +758,24 @@ def test_owner_request_after_pause_meets_handoff_without_deadlock(boss, world, d
         # передача ничего не ждет и проходит первой; запрос прежнего владельца не падает (409: сообщества у клиента нет)
         assert give.result(20).status_code == 200
         assert second.result(20).status_code < 500, second.result().text
+
+
+@pytest.mark.parametrize("work", ["topic", "ask"])
+def test_writing_to_the_chat_and_handing_the_project_over(world, boss, db, tgw, work):  # noqa: F811
+    """Владелец меняет тему отчета или шлет просьбу в группу клиента, а проект в эту секунду передают (Issue #2134)."""
+    cid, olga = world["client"], uid(db, "olga")
+    configure_bot(db, tgw)
+    chat = make_chat(db, db.get(Client, cid), GROUP, chat_type="supergroup", tg_thread_id=5).id
+    tgw.on("getChat", forum())
+    moment = datetime.now(UTC)
+
+    def topic(s):  # общий чат группы: сообщение в тему не нужно
+        link = "https://t.me/c/1234567890/%d" % report_topic.GENERAL
+        return report_topic.choose(s, cid, s.get(AppUser, olga), chat, link, moment, tgw.transport)["thread_id"] is None
+
+    def ask(s):  # порядок строк client_asks_send.send
+        return svc.lock_owner(s, olga, cid) and site_report._chat_to_write(s, cid, chat, moment).id == chat
+
+    wrote, given = meet(db, act(db, {"topic": topic, "ask": ask}[work]), r"FROM client .*FOR NO KEY UPDATE$",
+                        lambda: give(boss, db, cid))
+    assert (wrote, given.status_code) == (True, 200), given.text

@@ -1,8 +1,10 @@
 import ast
+import inspect
 import contextlib
 import datetime as dt
 import io
 import random
+import re
 import tempfile
 import unittest
 from collections import Counter
@@ -1413,25 +1415,96 @@ class TemplateAndCliches(Base):
             with self.subTest(body=body):
                 self.assertEqual(self._codes(body), [])
 
-    def test_rule_is_the_same_as_in_publisher(self):
-        """Правило скопировано из repo_format: у этого скрипта нет зависимостей сервера. Расхождение ловит тест."""
-        source = (ca.ROOT / "app" / "echo_api" / "publishing" / "repo_format.py").read_text(encoding="utf-8")
-        wanted = {"_TEMPLATE_TAGS", "_EMPTY_GROUP", "_attr_list"}
-        nodes = [n for n in ast.parse(source).body if getattr(n, "name", None) in wanted
-                 or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) in wanted)]
-        self.assertEqual(len(nodes), 3)
-        ns = {"re": ca.re, "html_lib": ca.html}
-        exec(compile(ast.Module(nodes, []), "repo_format", "exec"), ns)  # noqa: S102 - свой же исходный текст
-        self.assertEqual(ns["_TEMPLATE_TAGS"], ca.TEMPLATE_TAGS)
-        rnd = random.Random(936)
-        for _ in range(3000):
-            text = "".join(rnd.choice(["{", "}", ":", " ", "\n", "а", "&#123;", "&#125;"]) for _ in range(rnd.randint(0, 9)))
-            self.assertEqual(ns["_attr_list"](text), ca.attr_list(text), repr(text))
-
     def test_cliches_warn_once_and_plain_text_does_not(self):
         self.assertEqual(self._codes("В современном мире важно понимать, что спрос меняется. Это ключ к успеху."), ["cliche"])
         self.assertEqual(self._codes("Это не просто сайт, а витрина."), ["cliche"])
         self.assertEqual(self._codes("Важно помнить пароль. Стоит отметить дату галочкой. Инструмент показывает сроки. Новый уровень цен. Итог запишите."), [])
+
+
+class RepoRefusals(Base):
+    """Предупреждение до согласования называет все, на чем публикатор в репозиторий остановит текст (Issue #2108)."""
+
+    CODES = ("template-text", "repo-markdown", "body", "body-heavy")
+    SAMPLES = {  # код отказа _validate_markdown: (тело, наш код)
+        "no_markdown": (" \n ", "body"),
+        "too_big": ("[" * 6000, "body-heavy"),
+        "bad_text": ("знак \ufeff в тексте", "repo-markdown"),
+        "raw_html": ("| а | б |\n|---|---|\n| раз<br>два | три |", "repo-markdown"),
+        "template_syntax": ("\\{\\{ имя", "template-text"),
+        "attr_list": ("Заголовок {.c}", "template-text"),
+        "unsafe_link": ("См. [прайс](price.html)", "repo-markdown"),
+    }
+
+    def _refusal(self, body):
+        rf = ca.repo_module()
+        try:
+            rf._validate_markdown(rf._normalized(body))
+        except rf.FormatError as e:
+            return e.code
+        return None
+
+    def _codes(self, body):
+        r = Repo(self)
+        r.art(body=body)
+        return sorted({f.code for f in ca.run(r.content, None, TODAY) if f.code in self.CODES})
+
+    def test_samples_cover_every_refusal_of_the_publisher(self):
+        source = inspect.getsource(ca.repo_module()._validate_markdown)
+        self.assertEqual(set(re.findall(r'FormatError\("(\w+)"\)', source)), set(self.SAMPLES))
+        for code, (body, ours) in self.SAMPLES.items():
+            with self.subTest(code=code):
+                self.assertEqual(self._refusal(body), code)
+                full = body if code == "no_markdown" else GOOD_BODY + "\n\n" + body
+                self.assertIn(ours, self._codes(full))
+
+    def test_other_cases_from_the_issue(self):
+        for body in ("Текст <!-- заметка --> дальше.", "<div>блок</div>", "![схема](img/plan.png)", "[тут](www.shop.ru/a)",
+                     "Ссылка [тут][a].\n\n[a]: page"):
+            with self.subTest(body=body):
+                self.assertIsNotNone(self._refusal(body))
+                self.assertEqual(self._codes(GOOD_BODY + "\n\n" + body), ["repo-markdown"])
+
+    def test_other_control_characters_stop_the_whole_file(self):
+        r = Repo(self)
+        r.art(body=GOOD_BODY + "\nзнак \x07")
+        self.assertIn("front-matter", [f.code for f in ca.run(r.content, None, TODAY)])
+
+    def test_invisible_mark_in_card_fields(self):
+        for key in ("title", "description", "segment"):
+            with self.subTest(key=key):
+                found = []
+                doc = ca.Doc(Path("a.md"), "a.md", {key: "Текст\ufeff"}, GOOD_BODY, GOOD_BODY)
+                ca.check_template(doc, lambda c, m: found.append((c, m)))
+                self.assertEqual([c for c, _ in found], ["repo-markdown"])
+                self.assertIn("title, description или segment", found[0][1])
+
+    def test_heavy_body_is_not_parsed(self):
+        """Тяжелое тело разбирать нельзя (Issue #1706): его и так блокирует body-heavy."""
+        rf = ca.repo_module()
+        body = "[" * 6000 + " <br> [а](x.html)"
+        with mock.patch.object(rf, "_has_raw_html") as raw, mock.patch.object(rf, "_unsafe_link") as link, \
+                mock.patch.object(rf.mdrender, "render_markdown") as render:
+            ca.check_template(ca.Doc(Path("a.md"), "a.md", {}, body, body), lambda c, m: None)
+        self.assertEqual((raw.call_count, link.call_count, render.call_count), (0, 0, 0))
+
+    def test_accepted_markdown_is_silent(self):
+        body = ("[а](/price) [б](https://shop.ru) [в](#x) [г](mailto:a@example.com) <https://shop.ru>\n\n"
+                "Меньше 5 < 7 и `a<b>`.\n\n```\n<br>\n```\n\n| а |\n|---|\n| 1 |")
+        self.assertIsNone(self._refusal(body))
+        self.assertEqual(self._codes(GOOD_BODY + "\n\n" + body), [])
+
+    def test_warns_exactly_when_the_publisher_refuses(self):
+        rnd = random.Random(2108)
+        parts = ["<br>", "<", ">", "[", "]", "(", ")", "a", " ", "\n", "/", ":", "#", "`", "!", "{", "}", "\\", "$", "%",
+                 "&#123;", "http", "|", "-", "\x07", "<!--", "-->"]
+        for _ in range(2000):
+            body = "".join(rnd.choice(parts) for _ in range(rnd.randint(1, 10)))
+            code = self._refusal(body)
+            if code in ("no_markdown", "too_big"):
+                continue
+            found = []
+            ca.check_template(ca.Doc(Path("a.md"), "a.md", {}, body, body), lambda c, m: found.append(c))
+            self.assertEqual(bool(found), code is not None, (body, code, found))
 
 
 class ChangedFilesGit(unittest.TestCase):

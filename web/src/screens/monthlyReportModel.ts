@@ -94,21 +94,21 @@ export function monthDelta(key: string, kind: MetricKind, c: MonthChange | null 
   };
 }
 
-interface TileDef {
+export interface TileDef {
   source: string;
   key: string;
   label: string;
   kind: MetricKind;
   origin: string;
 }
-const YANDEX: TileDef[] = [
+export const YANDEX: TileDef[] = [
   { source: "goals", key: "visits_no_robots", label: "Визиты на сайт", kind: "int", origin: "Яндекс Метрика, без роботов" },
   { source: "goals", key: "leads", label: "Заявки", kind: "int", origin: "Яндекс Метрика" },
   { source: "search", key: "impressions", label: "Показы в Яндексе", kind: "int", origin: "Яндекс Вебмастер" },
   { source: "search", key: "clicks", label: "Переходы из Яндекса", kind: "int", origin: "Яндекс Вебмастер" },
   { source: "search", key: "avg_position", label: "Средняя позиция", kind: "dec", origin: "Яндекс Вебмастер" },
 ];
-const GOOGLE: TileDef[] = [
+export const GOOGLE: TileDef[] = [
   { source: "google_search", key: "impressions", label: "Показы в Google", kind: "int", origin: "Google Search Console" },
   { source: "google_search", key: "clicks", label: "Переходы из Google", kind: "int", origin: "Google Search Console" },
   { source: "google_search", key: "avg_position", label: "Средняя позиция", kind: "dec", origin: "Google Search Console" },
@@ -133,7 +133,7 @@ export interface MonthBlock {
 }
 
 /** Необязательные источники Google (решение 802): не подключены, значит о них не пишем. */
-const OPTIONAL = ["google_traffic", "google_genai"];
+export const OPTIONAL = ["google_traffic", "google_genai"];
 
 function emptyMetric(key: string, values: MonthSource["values"]): string {
   if (key === "avg_position" && values?.impressions === 0) return "показов за месяц не было, поэтому позиции нет.";

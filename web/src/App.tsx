@@ -14,6 +14,7 @@ const Home = screen(LOAD.overview, (m) => m.default);
 const SitesScreen = screen(LOAD.sites, (m) => m.SitesScreen);
 const Analytics = screen(LOAD.analytics, (m) => m.default);
 const MonthlyReportPage = screen(LOAD.month, (m) => m.default);
+const WeeklyReportPage = screen(LOAD.week, (m) => m.default);
 const AiVisibility = screen(LOAD.ai, (m) => m.default);
 const Articles = screen(LOAD.articles, (m) => m.default);
 const ArticleView = screen(LOAD.article, (m) => m.default);
@@ -45,6 +46,7 @@ export default function App() {
             <Route path="overview" element={<Home />} />
             <Route path="analytics" element={<Analytics />} />
             <Route path="analytics/months/:month" element={<MonthlyReportPage />} />
+            <Route path="analytics/weeks/:week" element={<WeeklyReportPage />} />
             <Route path="ai" element={<AiVisibility />} />
             <Route element={<ArticlesSection />}>
               <Route path="articles" element={<Articles />} />

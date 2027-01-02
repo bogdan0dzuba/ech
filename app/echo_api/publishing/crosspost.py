@@ -291,8 +291,8 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
         return "approved"
     site = _site_row(db, article_id)
     try:
-        if service_topics.is_page(db, art):
-            raise announce.NoText("service_page")
+        if service_topics.is_offer(db, art):
+            raise announce.NoText("offer_page")
         body = compose(art, site.url, _site(db, client_id), channel,
                        post_calls.longest_for(db, client_id, article_id, channel))
     except (announce.NoText, VariantError, telegram_publisher.PostError) as e:
@@ -393,7 +393,7 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
     if pub is not None:
         if pub.mode == "manual" and _shown(db, art.client_id, pub):  # текст уже выдан человеку, он мог его выложить
             return False
-    elif service_topics.is_page(db, art):  # рассказ об услуге сам не собирается, пост автора выходит как обычно
+    elif service_topics.is_offer(db, art):  # рассказ об услуге сам не собирается, пост автора выходит как обычно
         return False
     if db.scalar(select(Client.channel_daily_limit).where(Client.id == art.client_id)) == 0:
         return False  # предел 0 останавливает канал (publish_pace.channel_limit)

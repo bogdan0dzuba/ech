@@ -39,10 +39,15 @@ def ids(db: Session, client_id, articles) -> frozenset:
     return frozenset(found)
 
 
+def offers(db: Session, client_id, articles) -> frozenset:
+    """Номера страниц под отрасль или услугу среди `articles` (нужны id, slug, created_at, segment)."""
+    return ids(db, client_id, articles) | {a.id for a in articles if a.segment}
+
+
 def is_page(db: Session, article) -> bool:
     return article.id in ids(db, article.client_id, [article])
 
 
 def is_offer(db: Session, article) -> bool:
-    """Страница под отрасль или услугу: предложение, в ленту Дзена не идет."""
+    """Страница под отрасль или услугу: предложение. В ленту Дзена не идет, анонс сервер из нее не собирает."""
     return bool(article.segment) or is_page(db, article)

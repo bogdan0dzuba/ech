@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import String, and_, cast, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import telegram_publisher
+from echo_api import service_topics, telegram_publisher
 from echo_api.models import Article, AuditLog, CallTemplate, ChannelAutopost, PostCall, Publication
 from echo_api.models import now as clock
 
@@ -226,13 +226,16 @@ def number(db: Session, client_id, article_id, channel: str, *, sending: bool = 
         return out + 1
     # Только для сравнения в SQL. При чтении datetime.max в зоне UTC+3 получился бы год 10000.
     far = datetime.max.replace(tzinfo=clock().tzinfo)
-    waiting = rows.outerjoin(own, and_(own.article_id == Article.id, own.channel == row)).where(
+    waiting = rows.add_columns(Article.slug, Article.segment, own.id.label("own")).outerjoin(own, and_(own.article_id == Article.id, own.channel == row)).where(
         Article.id != article_id, Article.withdrawn_at.is_(None), Article.source == "import",
         Article.status.in_(("in_review", "approved")), tuple_(func.coalesce(when, far), Article.created_at, Article.id) < tuple_(
             literal(mine.at or far), literal(mine.created_at), literal(mine.id)),
         or_(own.id.is_(None), and_(own.status == "pending", own.maybe_posted.is_(False), ~_issued(own, column))),
         or_(site.published_at.is_(None), site.published_at >= fresh), ~closed)
-    return out + (db.scalar(select(func.count()).select_from(waiting.subquery())) or 0) + 1
+    ahead = db.execute(waiting).all()
+    # из страниц под отрасль и услугу поста нет, пока его не написал автор, а лента Дзена не берет их совсем
+    offers = service_topics.offers(db, client_id, ahead)
+    return out + sum(a.id not in offers or channel != "dzen" and a.own is not None for a in ahead) + 1
 
 
 def last(db: Session, client_id, channel: str) -> str:

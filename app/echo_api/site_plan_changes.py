@@ -3,7 +3,7 @@
 Чистые функции, сети и базы нет. Идея из исследования OpenSEO (docs/research/openseo/README.md, пакет П1а; 04-site-audit.md,
 строки A14-A19: «сравнения прогонов в коде нет»), своя реализация.
 
-Ключ находки: вид проверки + адрес страницы (у проверок всего сайта адрес пуст). Сравниваются два последних ПОЛНЫХ
+Ключ находки: вид проверки + адрес страницы (у проверок всего сайта адрес пуст, `_addrs`). Сравниваются два последних ПОЛНЫХ
 прогона по одному адресу сайта. Неполный прогон (обход остановлен, по сайту «нет данных») не сравнивается и прежний полный
 не затирает: иначе страницы, которые мы просто не успели увидеть, выглядели бы как «исправлено». Сравниваются только те
 виды проверок, у которых в ОБОИХ прогонах был результат (ok или problem): проверка, которой в одном из прогонов не хватило
@@ -37,6 +37,12 @@ def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
             "known": known if not capped else [], "read": read if not capped else []}
 
 
+def _addrs(snap, cid):
+    """Адреса находки. Находка без адресов относится ко всему сайту: ее адрес пустая строка."""
+    item = snap["items"].get(cid)
+    return set() if item is None else set(item.get("addrs") or ("",))
+
+
 def compare(old, new):
     """Что изменилось между прежним и новым полным срезом."""
     if old.get("capped") or new.get("capped"):
@@ -48,8 +54,7 @@ def compare(old, new):
     old_known, old_read = set(old.get("known") or []), set(old.get("read") or [])
     new_read = set(new.get("read") or [])
     for cid in sorted(comparable):
-        before = set((old["items"].get(cid) or {}).get("addrs") or [])
-        after = set((new["items"].get(cid) or {}).get("addrs") or [])
+        before, after = _addrs(old, cid), _addrs(new, cid)
         remaining += len(before & after)
         for addr in sorted(before - after):
             # страница была в прежнем обходе, а сейчас не прочитана (таймаут, 5xx, защита): не «исправлено», а «нет данных»

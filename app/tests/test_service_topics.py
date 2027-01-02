@@ -1,4 +1,4 @@
-"""Страница услуги это предложение (Issue #2065): в ленту Дзена блога не идет, анонс сервер из нее не собирает."""
+"""Страница услуги или отрасли: предложение (#2065, #2163), в ленту Дзена не идет, анонс сервер из нее не собирает."""
 from datetime import timedelta
 
 import pytest
@@ -12,7 +12,7 @@ from test_publishing_blog import blog_client, new_article, run
 from echo_api import blog, dzen_setup, service_topics
 from echo_api.articles_routes import _to_dzen
 from echo_api.models import Article, Client, Site, StrategyTopicSet
-from echo_api.publishing import channel_marks, crosspost, page_call
+from echo_api.publishing import channel_marks, crosspost, page_call, post_calls
 from echo_api.publishing.base import Outgoing
 from echo_api.publishing.channels import WordPressChannel
 
@@ -25,6 +25,17 @@ def topics(db, cid, *rows, at=T0 - timedelta(days=1)):
     db.add(StrategyTopicSet(client_id=cid, site_id=site.id, site_url=site.url, source="model", sha256="a" * 64,
                             brief_sha="b" * 64, topics=list(rows), imported_at=at))
     db.commit()
+
+
+def offer(db, cid, kind, **kw):
+    """Статья, которая на деле страница услуги (по набору тем) или страница под отрасль (по своему полю)."""
+    if kind == "service":
+        topics(db, cid, SERVICE)
+    aid = article(db, cid, **kw)
+    if kind == "segment":
+        db.get(Article, aid).segment = "Клиники"
+        db.commit()
+    return aid
 
 
 def is_page(db, aid):
@@ -71,12 +82,13 @@ def test_another_client_does_not_matter(db):
     assert not is_page(db, article(db, w.cid))
 
 
-def test_server_makes_no_announcement_of_a_service(db):
+@pytest.mark.parametrize("kind", ["service", "segment"])
+def test_server_makes_no_announcement_of_an_offer(db, kind):
     w = World(db)
     w.allow()
-    topics(db, w.cid, SERVICE)
-    aid = article(db, w.cid)
+    aid = offer(db, w.cid, kind)
     art = db.get(Article, aid)
+    assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site"]
     assert crosspost.for_article(db, art, T0) == []  # в карточке поста нет, а не «не выйдет: мало текста»
     assert crosspost.draft_body(db, art, "tg") is not None  # человек по-прежнему может взять текст сам
     w.run(times=6)
@@ -84,15 +96,27 @@ def test_server_makes_no_announcement_of_a_service(db):
     assert log(db, "announce_skipped") == 1  # решено один раз, в очереди страница не стоит
 
 
-def test_post_written_by_the_author_still_goes(db):
+@pytest.mark.parametrize("kind", ["service", "segment"])
+def test_post_written_by_the_author_still_goes(db, kind):
     w = World(db)
     w.allow()
-    topics(db, w.cid, SERVICE)
-    aid = article(db, w.cid, variants=[variant("tg", "Пост автора {{article_url}}")])
+    aid = offer(db, w.cid, kind, variants=[variant("tg", "Пост автора {{article_url}}")])
     assert [a["state"] for a in crosspost.for_article(db, db.get(Article, aid), T0)] == ["planned"]
     assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site", "tg"]
     w.run(times=3)
     assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
+
+
+@pytest.mark.parametrize("kind", ["service", "segment"])
+@pytest.mark.parametrize("texts,tg,dzen", [((), 1, 1), ((variant("tg", "Пост автора {{article_url}}"),), 2, 1)])
+def test_offer_takes_no_number_before_it_has_a_post(db, kind, texts, tg, dzen):
+    """Номер в карточке говорит, какой по счету пост выйдет: страницу без поста и без ленты перед ним не считаем."""
+    w = World(db)
+    w.allow()
+    offer(db, w.cid, kind, variants=texts, publish_after=T0 + timedelta(days=1))
+    mine = article(db, w.cid, slug="kak-zamerit", title="Как замерить кухню: пять шагов",
+                   publish_after=T0 + timedelta(days=2))
+    assert [post_calls.number(db, w.cid, mine, ch) for ch in ("tg", "dzen")] == [tg, dzen]
 
 
 @pytest.mark.parametrize("via", ["blog", "plugin"])

@@ -502,3 +502,39 @@ def test_new_kind_of_check_is_neither_new_nor_fixed_in_the_first_comparison():
     assert "geo_ai_bots" in new["checked"]
     out = site_plan_changes.compare(old, new)
     assert (out["status"], out["fixed"], out["new"]) == ("ok", [], [])
+
+
+SHUT = {"status": "ok", "exists": True}
+
+
+@pytest.mark.parametrize("found,check,title", [
+    ({"robots": {**SHUT, "blocks_all": True}}, "robots", "Сайт закрыт от поиска (robots.txt)"),
+    ({"robots": {**SHUT, "blocks_yandex": True}}, "robots", "Сайт закрыт от поиска (robots.txt)"),
+    ({"robots": {"status": "ok", "exists": False}}, "robots", "Нет файла robots.txt"),
+    ({"robots": {"status": "ok", "exists": False}, "noindex": {"status": "ok", "noindex": True}}, "noindex",
+     "Главная закрыта от индексации (noindex)"),
+    ({"noindex": {"status": "ok", "noindex": True}}, "noindex", "Главная закрыта от индексации (noindex)"),
+    ({"sitemap": {"status": "ok", "exists": False}}, "sitemap", "Карта сайта (sitemap)"),
+    (None, "geo_ai_bots", "Сайт закрыт от нейросетей (robots.txt)")])
+def test_problem_of_the_whole_site_is_new_then_stays_then_fixed(found, check, title):
+    """У находки обо всем сайте нет адреса страницы: сайт закрыли и открыли, и сравнение это видит (Issue #2151)."""
+    bots = {"https://shop.ru/robots.txt": (200, "User-agent: OAI-SearchBot\nDisallow: /\n", "text/plain")}
+    bad = plan_of(good_site(**({} if found else bots)), probe(**(found or {})))[0]
+    good = plan_of(good_site())[0]
+    count = len(found or bots)
+    assert item(bad, check)["title"] == title and len(ids(bad)) == count and ids(good) == set()
+    shut, still, opened = [site_plan_changes.compare(a["baseline"], b["baseline"])
+                           for a, b in ((good, bad), (bad, bad), (bad, good))]
+    row = {"id": check, "title": title, "address": None}
+    assert row in shut["new"] and shut["counts"] == {"fixed": 0, "new": count, "remaining": 0}
+    assert still["counts"] == {"fixed": 0, "new": 0, "remaining": count}
+    assert row in opened["fixed"] and opened["counts"] == {"fixed": count, "new": 0, "remaining": 0}
+
+
+def test_site_closed_to_every_robot_is_not_compared():
+    """Запрет для всех закрывает сайт и нам: прогон без среза, прежний полный срез ждет открытия (решение 982)."""
+    closed = {"https://shop.ru/robots.txt": (200, "User-agent: *\nDisallow: /\n", "text/plain")}
+    good = site_plan_changes.attach(plan_of(good_site())[0], None)
+    shut = site_plan_changes.attach(plan_of(good_site(**closed), probe(robots={**SHUT, "blocks_all": True}))[0], good)
+    assert item(shut, "robots")["title"] == "Сайт закрыт от поиска (robots.txt)"
+    assert shut["changes"]["status"] == "no_data" and shut["baseline"] == good["baseline"]

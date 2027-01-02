@@ -27,6 +27,7 @@
 Запускается из token_health.main после сбора чисел сайта (тот же суточный таймер) и отдельно: `python -m
 echo_api.article_results`. Выбор данных Яндекса делает сборщик Вебмастера (record_index)."""
 import logging
+import math
 import os
 import sys
 import time
@@ -38,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, service_hold
+from echo_api import crypto, job_health, service_hold
 from echo_api import google_api as ga
 from echo_api import google_metrics as gm
 from echo_api import google_oauth as go
@@ -83,12 +84,15 @@ QA_HISTORY_DAYS = 14  # Яндекс отдает две недели: день 
 # окна по 28 дней до воскресенья, отчет собирается по пятницу (5 дней), остальное запас на пропущенные запуски
 QA_RETAIN_DAYS = 70
 # Порог окончательности дня (дней от сегодня, UTC): день засчитывается, только если последнее полное чтение было в этом
-# возрасте или старше. Сервер меряет его сам (measured_final): наибольший возраст пересмотра за FINAL_RUNS дней чтений
-# плюс 1 день (docs/research/yandex-query-analytics-2026-12.md, раздел 6, Issue #2069).
+# возрасте или старше. Сервер меряет его сам (measured_final): возраст пересмотра за FINAL_RUNS дней чтений плюс 1 день
+# (docs/research/yandex-query-analytics-2026-12.md, раздел 6, Issue #2069). Пересмотр одного сайта поднимает порог
+# остальным не выше FINAL_DAYS_ASSUMED, дальше нужно подтверждение других сайтов (Issue #2147).
 FINAL_RUNS = 7  # последних дней с полным измерением, по которым ставится порог
 FINAL_RUN_DAYS = 7  # чтение меряет, если в нем столько дней с показами сравнили со вчерашним чтением
 FINAL_DAYS_ASSUMED = 8  # предположение, пока измерений меньше FINAL_RUNS: видели пересмотр 5 дней, плюс запас
 FINAL_DAYS_MIN = 3  # меньше не ставим, даже если пересмотров не видели: столько же ждут числа сайта
+CONFIRM_SITES = 2  # сайтов с пересмотром такого возраста, чтобы он стал общим порогом
+CONFIRM_SHARE = 0.1  # и не меньше этой доли измеренных сайтов: при тысяче сайтов два совпадения ничего не значат
 FINAL_DAYS: int | None = None  # порог вручную вместо измерения (14 и больше выключает выводы по Яндексу)
 # недельный отчет ждет воскресенья 3-5 дней, а день Яндекса окончателен позже: окна Яндекса в разборе статей и сигналах
 # могут кончаться раньше остальных, но не больше чем на столько дней (хватает порогу 13 с запасом в один день)
@@ -166,14 +170,17 @@ def yandex_enabled() -> bool:
     return os.getenv(QA_FLAG, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def measured_final(db: Session) -> dict:
+def measured_final(db: Session, client_id=None) -> dict:
     """Порог окончательности дня и на чем он стоит: {"days", "basis": manual | measured | assumed, "runs": дней с
-    измерением, "revised_runs", "revised_days", "max_age"}. days None: порога нет, окончательного дня в двух неделях
-    Яндекса не бывает (14 и больше) или ручное значение не годится.
+    измерением, "revised_runs", "revised_days", "max_age", "sites": измеренных сайтов, "confirmed": подтвержденный
+    возраст, "sites_unset": сайтов без порога из-за своего пересмотра}. days None: порога нет, окончательного дня в двух
+    неделях Яндекса не бывает (14 и больше) или ручное значение не годится.
 
-    Порог один на всех клиентов, единственный запрос этого модуля без client_id: он говорит, как Яндекс досчитывает
-    дни, а не о сайте. Из строк берутся только возраст пересмотра и число дней, чисел и адресов клиентов в них нет.
-    Пересмотр у любого клиента порог поднимает сразу; опускает его только полное измерение (FINAL_RUNS дней)."""
+    Порог общий, единственный запрос этого модуля без client_id: он говорит, как Яндекс досчитывает дни, а не о сайте.
+    Из строк берутся только возраст пересмотра и число дней, чисел и адресов клиентов в них нет. Возраст становится
+    общим, когда его подтвердили другие сайты (_confirmed); пересмотр одного сайта поднимает остальным порог сразу, но
+    не выше FINAL_DAYS_ASSUMED. Опускает порог только полное измерение (FINAL_RUNS дней).
+    client_id: порог этого клиента, не ниже пересмотра его собственного сайта: его дни менялись точно."""
     measuring = list(db.scalars(select(YandexQaRun.read_day).where(YandexQaRun.checked_days >= FINAL_RUN_DAYS)
                                 .group_by(YandexQaRun.read_day).order_by(YandexQaRun.read_day.desc())
                                 .limit(FINAL_RUNS)))
@@ -183,18 +190,59 @@ def measured_final(db: Session) -> dict:
     if enough:  # меньше измерений: смотрим все сохраненные пересмотры
         seen = seen.where(YandexQaRun.read_day >= measuring[-1])
     runs, days, age = db.execute(seen).one()
-    value = max(FINAL_DAYS_MIN if enough else FINAL_DAYS_ASSUMED, 0 if age is None else age + 1)
+    ages, own = _site_ages(db, measuring[-1] if enough else None, client_id)
+    confirmed = _confirmed(ages)
+    value = max(FINAL_DAYS_MIN if enough else FINAL_DAYS_ASSUMED, confirmed + 1,
+                min(max(ages, default=-1) + 1, FINAL_DAYS_ASSUMED))
+    sites_unset = sum(a + 1 >= QA_HISTORY_DAYS for a in ages)
+    value = max(value, own + 1)
     basis = "measured" if enough else "assumed"
     if FINAL_DAYS is not None:
-        value, basis = FINAL_DAYS, "manual"
+        value, basis, sites_unset = FINAL_DAYS, "manual", 0
     good = isinstance(value, int) and not isinstance(value, bool) and 1 <= value < QA_HISTORY_DAYS
     return {"days": value if good else None, "basis": basis, "runs": len(measuring), "revised_runs": runs,
-            "revised_days": int(days), "max_age": age}
+            "revised_days": int(days), "max_age": age, "sites": len(ages),
+            "confirmed": None if confirmed < 0 else confirmed, "sites_unset": sites_unset}
 
 
-def final_days(db: Session) -> int | None:
-    """Порог окончательности дня (measured_final) или None: отрезки и выводы по Яндексу не считаются."""
-    return measured_final(db)["days"]
+def _site_ages(db: Session, since: date | None, client_id) -> tuple[list[int], int]:
+    """(наибольший возраст пересмотра каждого измеренного сайта, возраст у сайта client_id); -1: пересмотров не было.
+    Сайт Вебмастера, подключенный в двух проектах, это один сайт: сам себя он не подтверждает."""
+    rows = select(YandexQaRun.client_id, func.max(Site.webmaster_host_id), func.max(YandexQaRun.revised_age)).outerjoin(
+        Site, Site.client_id == YandexQaRun.client_id).where(
+        (YandexQaRun.checked_days > 0) | (YandexQaRun.revised_days > 0)).group_by(YandexQaRun.client_id)
+    if since is not None:
+        rows = rows.where(YandexQaRun.read_day >= since)
+    ages: dict = {}
+    own = None
+    for cid, host, age in db.execute(rows):
+        key = sh.norm_subject(host) if host else cid
+        ages[key] = max(ages.get(key, -1), -1 if age is None else age)
+        own = key if cid == client_id else own
+    return list(ages.values()), ages.get(own, -1)
+
+
+def _confirmed(ages: list[int]) -> int:
+    """Возраст пересмотра, который видели не меньше CONFIRM_SITES сайтов и доли CONFIRM_SHARE измеренных; -1: нет."""
+    need = max(CONFIRM_SITES, math.ceil(len(ages) * CONFIRM_SHARE))
+    return sorted(ages, reverse=True)[need - 1] if len(ages) >= need else -1
+
+
+def final_days(db: Session, client_id) -> int | None:
+    """Порог окончательности дня клиента (measured_final) или None: отрезки и выводы по Яндексу не считаются."""
+    return measured_final(db, client_id)["days"]
+
+
+def watch_final(factory) -> bool:
+    """После суточного сбора: есть ли общий порог. Пропал: команде уходит одно сообщение (job_health), пока не вернется.
+    Порог, выключенный рукой (FINAL_DAYS), это решение, а не сбой."""
+    with factory() as db:
+        got = measured_final(db)
+    if got["days"] is None and got["basis"] != "manual":
+        job_health.off("yandex", "no_final_day")
+        return False
+    job_health.ok("yandex")
+    return True
 
 
 def search_was_read(db: Session, client_id) -> bool:
@@ -398,7 +446,7 @@ def close_spans(db: Session, client_id, subject: str, host: str, today: date) ->
     """Записать отрезки after7 и after28 Яндекса, которые уже решены (ok, no_rows или gap), один раз: решенный отрезок
     того же сайта не пересчитывается. Порога нет: ничего не пишется (qa_threshold_unset). Фиксирует."""
     counts = Counter()
-    limit = final_days(db)
+    limit = final_days(db, client_id)
     if limit is None:
         counts["qa_threshold_unset"] += 1
         return counts
@@ -720,7 +768,7 @@ def build_view(db: Session, client_id, today: date | None = None, hide_google: b
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     gconn = conns.get(db, client_id, provider=conns.GOOGLE)
     yandex = conns.get(db, client_id)
-    limit = final_days(db)
+    limit = final_days(db, client_id)
     ystate = _yandex_state(site, yandex, limit)
     ysubject = sh.norm_subject(site.webmaster_host_id) if site is not None and site.webmaster_host_id else None
     yhost = ga.host_of(wm.origin_of(site.webmaster_host_id) or "") if ysubject else None

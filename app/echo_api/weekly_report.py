@@ -581,7 +581,8 @@ def _published(ctx: Ctx) -> list:
 
 def part_articles(ctx: Ctx) -> dict:
     """«Статьи Echo AI»: сколько вышло и сколько всего в пакете, вклад статей по Метрике за неделю и прошлую неделю
-    (вклад по Google лежит в article_review_google), показы и клики Яндекса по адресам статей за неделю только по окончательным дням (решение 154)."""
+    (вклад по Google лежит в article_review_google), показы и клики Яндекса по адресам статей за неделю, с пометкой
+    «предварительно», пока дни не окончательные (решение 154, Issue #2089)."""
     pubs = _published(ctx)
     days = [_msk(p.published_at) for p in pubs if p.published_at is not None]
     body = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
@@ -603,34 +604,49 @@ def part_articles(ctx: Ctx) -> dict:
 
 
 def _articles_yandex(ctx: Ctx) -> dict:
-    """Показы и клики Яндекса по адресам наших статей за неделю: только дни, прочитанные не раньше порога
-    окончательности (article_results.final_days); нет чтений или окончательных дней: чисел нет. articles:
-    статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного дня недели (сумма без них, #863)."""
+    """Показы и клики Яндекса по адресам наших статей за неделю отчета. Отчет собирается раньше, чем Яндекс досчитает
+    неделю (порог article_results.final_days обычно больше 3-5 дней), поэтому сумма бывает предварительной:
+    preliminary True, from, to и days из days_total говорят, за какие дни она (Issue #2089).
+
+    День входит в сумму, если прочитан окончательным или прочитан не раньше FINAL_DAYS_MIN дней и Яндекс его уже прислал:
+    за последние дни он отдает нули, пока числа не готовы, поэтому день позже последнего дня с показами сайта не
+    входит. Не входят только последние дни: пропуск внутри недели оставляет ее без числа (days_missing).
+    articles: статей, вышедших до конца недели (по Москве), not_covered: из них не участвовавших в чтении хотя бы одного
+    дня из вошедших (сумма без них, #863)."""
     from echo_api import article_results
 
-    final = article_results.final_days(ctx.db)
-    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
+    if not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"status": "no_data", "reason": "monitoring_not_enabled"}
+    final = article_results.final_days(ctx.db, ctx.client_id)
+    host = sh.norm_subject(sh.subject_of("search", ctx.site) or "") if ctx.site is not None else ""
     qa = {r.day: r for r in ctx.db.scalars(select(YandexQaDay).where(
-        YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= ctx.week, YandexQaDay.day <= ctx.end))}
-    week_days = [ctx.week + timedelta(days=i) for i in range(7)]
-    if any(d not in qa or qa[d].read_age < final for d in week_days):
+        YandexQaDay.client_id == ctx.client_id, YandexQaDay.day >= ctx.week))
+        if sh.norm_subject(r.subject or "") == host}
+    arrived = max((d for d, r in qa.items() if r.impressions), default=date.min)
+    done = {d for d, r in qa.items() if final is not None and r.read_age >= final}
+    ready = done | {d for d, r in qa.items() if r.read_age >= article_results.FINAL_DAYS_MIN and d <= arrived}
+    week_days = [ctx.week + timedelta(days=i) for i in range((ctx.end - ctx.week).days + 1)]
+    days = [d for d in week_days if d in ready]
+    if not days:
         return {"status": "no_data", "reason": "days_not_final"}
+    last = days[-1]
+    if len(days) != (last - ctx.week).days + 1:
+        return {"status": "no_data", "reason": "days_missing"}
+    mine = (ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= ctx.week, ArticleSearchDay.day <= last)
     impressions, clicks = ctx.db.execute(select(
-        func.coalesce(func.sum(ArticleSearchDay.impressions), 0), func.coalesce(func.sum(ArticleSearchDay.clicks), 0))
-        .where(ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= ctx.week,
-               ArticleSearchDay.day <= ctx.end)).one()
-    # охват: статья без строки хотя бы за один день недели в чтениях не участвовала (другой сайт, нет адреса), ее
-    # показов в сумме нет и это не ноль; сколько таких, видно рядом с суммой
-    days_of = dict(ctx.db.execute(select(ArticleSearchDay.publication_id, func.count()).where(
-        ArticleSearchDay.client_id == ctx.client_id, ArticleSearchDay.day >= ctx.week,
-        ArticleSearchDay.day <= ctx.end).group_by(ArticleSearchDay.publication_id)).all())
+        func.coalesce(func.sum(ArticleSearchDay.impressions), 0),
+        func.coalesce(func.sum(ArticleSearchDay.clicks), 0)).where(*mine)).one()
+    # охват: статья без строки хотя бы за один день в чтениях не участвовала (другой сайт, нет адреса), ее показов в
+    # сумме нет и это не ноль; сколько таких, видно рядом с суммой
+    days_of = dict(ctx.db.execute(select(ArticleSearchDay.publication_id, func.count()).where(*mine)
+                                  .group_by(ArticleSearchDay.publication_id)).all())
     # только статьи, вышедшие до конца недели отчета (день выхода по Москве, как published_week): вышедшие позже в
     # этой неделе не существовали, в not_covered они были бы шумом каждой недели (приемка «сломай» PR 868)
     pubs = [p for p in _published(ctx) if p.published_at is not None and _msk(p.published_at) <= ctx.end]
-    outside = sum(1 for p in pubs if days_of.get(p.id, 0) < len(week_days))
+    outside = sum(1 for p in pubs if days_of.get(p.id, 0) < len(days))
     return {"status": "ok", "impressions": int(impressions), "clicks": int(clicks), "articles": len(pubs),
-            "not_covered": outside}
+            "not_covered": outside, "preliminary": not done.issuperset(week_days), "from": ctx.week.isoformat(),
+            "to": last.isoformat(), "days": len(days), "days_total": len(week_days)}
 
 
 def _cohort(age: int | None) -> str:

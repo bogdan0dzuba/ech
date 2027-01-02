@@ -1544,3 +1544,130 @@ def test_generative_days_have_no_position_and_bad_ctr_is_refused():
     with pytest.raises(ga.ApiError) as e:
         neg.gsc_daily("t", "sc-domain:example.ru", d.isoformat(), d.isoformat())
     assert e.value.code == "unavailable"
+
+
+# ---- визиты без роботов, которых не записалось (Issue #2166) --------------------------------------------------------
+
+def visits_day(db, cid, day, **data):
+    md.remember_days(db, cid, "goals", str(COUNTER), {day: data}, "observed", now())
+    db.commit()
+
+
+class Filtered(FakeYandex):
+    """robots: дни, где ходили только роботы; over: дни, где людей в ответе больше, чем визитов."""
+
+    def __init__(self, robots=(), over=(), sampled=False):
+        super().__init__()
+        self.robots, self.over, self.sampled = robots, over, sampled
+
+    def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+        got = super().metrika_daily(token, counter, metrics, first, last, filters)
+        if filters is not None:
+            got["days"] = {d: [50] if date.fromisoformat(d) in self.over else v for d, v in got["days"].items()
+                           if date.fromisoformat(d) not in self.robots}
+            got["sampled"] = self.sampled
+        return got
+
+
+def test_single_new_day_of_robots_only_is_zero_humans(web, db, client, gw):
+    """Ежедневный сбор читает один новый день: отчет с фильтром за него пуст целиком и сам ничего не доказывает."""
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t - timedelta(days=1))
+    api = Filtered(robots=(end,))
+    counts = run_client(db, client, gw, api, day=t)
+    data = days_rows(db, client)[end].data
+    assert (data["visits"], data["visits_no_robots"], counts["humans_robots_only"]) == (10, 0, 1)
+    last = [c for c in api.calls if c[0] == "daily"][-1]
+    assert last == ("daily", end - timedelta(days=27), end, ya.METRIKA_NO_ROBOTS)
+    api.calls.clear()
+    run_client(db, client, gw, api, day=t)
+    assert not [c for c in api.calls if c[0] == "daily"]  # пропусков нет: лишнего запроса нет
+
+
+def test_day_without_visits_has_no_humans_whatever_the_filter_said(web, db, client, gw):
+    """Ноль между днями с визитами: людей 0 и тогда, когда отчет без роботов пуст; прежняя запись исправляется."""
+    d = date(2026, 10, 1)
+    days = {(d + timedelta(days=i)).isoformat(): 5 for i in (0, 2)}
+
+    class NoFilter(FakeYandex):
+        def metrika_daily(self, token, counter, metrics, first, last, filters=None):
+            got = super().metrika_daily(token, counter, metrics, first, last, filters)
+            return got if filters is None else {"days": {}, "sampled": False}
+
+    got = md._metrika_days(NoFilter(days=days), "t", COUNTER, d, d + timedelta(days=2), [], Budget(60))
+    assert (got[d + timedelta(days=1)]["visits_no_robots"], got[d]["visits_no_robots"]) == (0, None)
+    t = today()
+    run_client(db, client, gw, FakeYandex(), day=t)
+    quiet = t - timedelta(days=9)
+    visits_day(db, client, quiet, visits=0, visits_no_robots=None, leads=0, leads_set=7)
+    api = FakeYandex()
+    counts = run_client(db, client, gw, api, day=t)
+    assert days_rows(db, client)[quiet].data == {"visits": 0, "visits_no_robots": 0, "leads": 0, "leads_set": 7}
+    assert counts["humans_zero_day"] == 1 and not api.calls  # Метрику ради нуля не спрашиваем
+
+
+def test_missed_humans_are_read_later_and_impossible_ones_are_not_written(web, db, client, gw):
+    t = today()
+    run_client(db, client, gw, FakeYandex(), day=t)
+    late, over = t - timedelta(days=5), t - timedelta(days=60)
+    for day in (late, over):
+        visits_day(db, client, day, visits=10, visits_no_robots=None, leads=2, leads_set=7)
+    counts = run_client(db, client, gw, Filtered(over=(over,)), day=t)
+    rows = days_rows(db, client)
+    assert rows[late].data == {"visits": 10, "visits_no_robots": 9, "leads": 2, "leads_set": 7}
+    assert rows[over].data["visits_no_robots"] is None
+    assert (counts["humans_late"], counts["humans_over"]) == (1, 1)
+
+
+def test_filled_humans_stay_within_client_source_counter_and_day(web, db, client, gw):
+    """Тот же день у другого клиента с тем же счетчиком, у прежнего счетчика, другого источника и оперативных чисел."""
+    from test_metrika_collect import make_client
+
+    from echo_api import numbers_summary
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    other = make_client(db, 7, "TOKEN-O", COUNTER)
+    blank = {"visits": 40, "visits_no_robots": None, "leads": None, "leads_set": None}  # люди клиента сюда влезли бы
+    keys = [(other, "goals", str(COUNTER), "day"), (client, "goals", "555", "day"),
+            (client, "goals", str(COUNTER), "fresh"), (client, "google_traffic", str(COUNTER), "day")]
+    for cid, source, subject, grain in keys:
+        db.add(SiteMetricHistory(client_id=cid, source=source, subject=subject, grain=grain, day=end,
+                                 origin="observed", data=blank, fetched_at=now()))
+    db.commit()
+    assert numbers_summary._human_gaps(db, client, str(COUNTER)) == "0"  # пропуск соседа сюда не попадает
+    visits_day(db, client, end, visits=10, visits_no_robots=None)
+    assert run_client(db, client, gw, FakeYandex(), day=t)["humans_late"] == 1
+    db.expire_all()
+    for cid, source, subject, grain in keys:
+        assert md.day_rows(db, cid, source, subject, end, end, grain)[end].data == blank, (source, subject, grain)
+    assert numbers_summary._human_gaps(db, other, str(COUNTER)) == "1"
+
+
+def test_humans_written_by_another_run_meanwhile_are_kept(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    visits_day(db, client, end, visits=10, visits_no_robots=None)
+    api = FakeYandex()
+    real = api.metrika_daily
+
+    def daily(*args, **kwargs):
+        visits_day(db, client, end, visits=11, visits_no_robots=3)
+        return real(*args, **kwargs)
+
+    api.metrika_daily = daily
+    assert not run_client(db, client, gw, api, day=t)["humans_late"]
+    assert days_rows(db, client)[end].data == {"visits": 11, "visits_no_robots": 3}
+
+
+@pytest.mark.parametrize("api", [Filtered(sampled=True),
+                                 Filtered(robots=[today() - timedelta(days=i) for i in range(200)])])
+def test_sampled_or_empty_filtered_report_proves_nothing(web, db, client, gw, api):
+    t = today()
+    run_client(db, client, gw, FakeYandex(), day=t)
+    day = t - timedelta(days=5)
+    visits_day(db, client, day, visits=10, visits_no_robots=None)
+    assert run_client(db, client, gw, api, day=t)["humans_no_report"] == 1
+    assert days_rows(db, client)[day].data["visits_no_robots"] is None

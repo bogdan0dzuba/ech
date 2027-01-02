@@ -26,8 +26,9 @@ from echo_api.yandex_api import ApiError, host_of
 
 ACTION = "counter_goals"  # site_setup.GOALS: взять оттуда нельзя, он сам загружает сбор Метрики
 FORM, MESSENGER = "form", "messenger"
-GOALS = {FORM: {"name": "Отправка формы (Echo AI)", "type": "form",
-                "conditions": [{"type": "form", "url": "all_forms"}]},
+# вид условий как у целей, которые Метрика завела сама (проба живого счетчика 02.01.2027): любая форма это цель без
+# условий, любой мессенджер это all_messengers
+GOALS = {FORM: {"name": "Отправка формы (Echo AI)", "type": "form", "conditions": []},
          MESSENGER: {"name": "Переход в мессенджер (Echo AI)", "type": "messenger",
                      "conditions": [{"type": "messenger", "url": "all_messengers"}]}}
 RETRY = timedelta(days=7)

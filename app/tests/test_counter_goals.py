@@ -147,6 +147,8 @@ def test_days_of_our_goal_are_counted_from_its_birth(db):
     cid, m = client(db), Metrika()
     collect(db, cid, m)
     ids = [g["id"] for g in m.goals]
+    ops(db, cid)[0].created_at = now() - timedelta(days=5)  # вторую цель создали позже: считаем от нее
+    db.commit()
     born = ops(db, cid)[-1].created_at.astimezone(ss.MSK).date()
     assert cg.counts_from(db, cid, str(NUM), ids) == born + timedelta(days=1)
     assert cg.counts_from(db, cid, str(NUM), [3]) == cg.counts_from(db, cid, "777", ids) == date.min
@@ -360,6 +362,12 @@ def test_card_offers_goals_and_asks_for_the_right_only_when_they_are_missing(db)
     begin(db, cid, user, actions=[ss.READING])
     go(db, cid, world)
     assert "grant_counter_goals" not in codes(db, cid)  # об этом не просили
+    setup = ss.setup_of(db, cid)
+    was, setup.needs = setup.needs, [{"code": ss.OTHER_ADDRESS}]
+    db.commit()
+    assert not offered()  # счетчик чужой: целей в нем не заводим
+    ss.setup_of(db, cid).needs = was
+    db.commit()
     begin(db, cid, user, actions=[ss.GOALS])
     go(db, cid, world)
     assert "grant_counter_goals" in codes(db, cid)

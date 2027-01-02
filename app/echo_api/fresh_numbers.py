@@ -51,7 +51,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, lead_goals, service_hold
+from echo_api import counter_goals, crypto, lead_goals, service_hold
 from echo_api import google_api as ga
 from echo_api import metric_days as md
 from echo_api import site_health as sh
@@ -148,6 +148,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
         todo = _plan(db, client_id)
         site = db.scalar(select(Site).where(Site.client_id == client_id))
         lead_ids = lead_goals.chosen(site) if site is not None else []
+        zeros_from = counter_goals.counts_from(db, client_id, str(todo.get("goals", "")), lead_ids)
         db.rollback()
     first, last = window(today)
     tokens = {}
@@ -162,7 +163,7 @@ def collect_client(factory, client_id, yandex, google, budget: Budget, today: da
             break
         try:
             days = md._fetch(factory, client_id, source, subject, first, last, yandex, google, tokens, lead_ids,
-                             budget, preliminary=True)
+                             budget, preliminary=True, zeros_from=zeros_from)
         except ClientTimeout:
             counts["client_timeout"] += 1
             _note(client_id, source, "timeout")

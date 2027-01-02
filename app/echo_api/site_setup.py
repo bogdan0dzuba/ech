@@ -74,21 +74,23 @@ from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
 log = logging.getLogger("echo_api.site_setup")
 
-CONSENT_VERSION = "2027-01-02.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+CONSENT_VERSION = "2027-01-02.2"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
 # прежние версии, где прежние действия значат то же: новые назвали отправку карты сайта (решение 1786) и просьбы
 # Яндексу зайти на страницу (решение 2150), а они уходят у всех и без нового нажатия, либо добавили отдельное действие
-# (counter_reading), которого в прежнем согласии нет. Поэтому законченную настройку не раскрываем и «Разрешить» заново
-# не просим
-SAME_CONSENT = frozenset({"2026-12-23.1", "2026-12-28.1", "2026-12-30.1"})
-READING = "counter_reading"
-# с этого времени страница клиента по ссылке называет учет чтения статей: согласие раньше на него не распространяется.
+# (counter_reading, counter_goals), которого в прежнем согласии нет. Поэтому законченную настройку не раскрываем и
+# «Разрешить» заново не просим
+SAME_CONSENT = frozenset({"2026-12-23.1", "2026-12-28.1", "2026-12-30.1", "2027-01-02.1"})
+READING, GOALS = "counter_reading", "counter_goals"
+# с этого времени страница клиента по ссылке называет эту настройку: согласие раньше на нее не распространяется.
 # Позже выката с запасом: данное между ними спросим еще раз, а лишнего не засчитаем
-READING_SAID = datetime(2027, 1, 4, tzinfo=UTC)
+SAID = {READING: datetime(2027, 1, 4, tzinfo=UTC), GOALS: datetime(2027, 1, 5, tzinfo=UTC)}
 CONSENT = {
     "counter_create": ("Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. "
                        "Вебвизор будет выключен."),
     READING: ("Включить в счетчике Метрики этого сайта учет чтения статей (контентную аналитику) и выбрать разметку, "
               "которой размечены ваши статьи. Остальные настройки счетчика не меняем."),
+    GOALS: ("Создать в счетчике Метрики этого сайта цели «отправка формы» и «переход в мессенджер», если целей для "
+            "заявок в нем нет. По ним считаем заявки. Ваши цели не меняем."),
     "webmaster_add": ("Добавить сайт в Вебмастер подключенного аккаунта Яндекса, подтвердить права на него, "
                       "отправлять туда карту сайта и просить Яндекс зайти на новые и исправленные страницы."),
     "install_blog": "Поставить счетчик на ваш блог, который ведет Echo AI.",
@@ -269,24 +271,24 @@ def _may_write_account(conn, setup: SiteSetup) -> bool:
     return conn.write_consent_at is not None and host_of(conn.delegated_domain) == setup.host
 
 
-def reading_granted(conn, setup: SiteSetup) -> bool:
+def setting_granted(conn, setup: SiteSetup, action: str) -> bool:
     """Дано ли право менять настройки счетчика. По ссылке: только согласием, при котором эта настройка уже названа."""
     return (y.WRITE_SCOPE in conn.scopes.split() and _may_write_account(conn, setup)
-            and (not _by_link(conn) or conn.write_consent_at >= READING_SAID))
+            and (not _by_link(conn) or conn.write_consent_at >= SAID[action]))
 
 
-def reading_block(db: Session, client_id, subject: str) -> str | None:
-    """Почему нельзя включить учет чтения статей в счетчике subject (`counter_reading`), или None: можно. Остановленная
-    по сроку настройка не мешает: согласие действует, пока его не сняли."""
+def setting_block(db: Session, client_id, subject: str, action: str) -> str | None:
+    """Почему нельзя сделать action (READING, GOALS) в готовом счетчике subject, или None: можно. Остановленная по сроку
+    настройка не мешает: согласие действует, пока его не сняли."""
     conn, site, setup = connections.get(db, client_id), site_of(db, client_id), setup_of(db, client_id)
     if service_hold.is_held(db, client_id) or restore_guard.outbound_block(db) is not None:
         return "hold"
     if conn is None or conn.status != "active" or site is None or str(site.metrika_counter_id or "") != subject:
         return "access"
     if (setup is None or setup.status == "off" or setup.host != host_of(site.url)
-            or READING not in setup.consent_actions or _unproven(db, conn, site, setup)):
+            or action not in setup.consent_actions or _unproven(db, conn, site, setup)):
         return "consent"
-    return None if y.write_enabled() and reading_granted(conn, setup) else "grant"
+    return None if y.write_enabled() and setting_granted(conn, setup, action) else "grant"
 
 
 def _reading_off(db: Session, client_id, counter) -> bool:
@@ -295,6 +297,14 @@ def _reading_off(db: Session, client_id, counter) -> bool:
         ArticleReadingWeek.client_id == client_id, ArticleReadingWeek.subject == str(counter))
         .order_by(ArticleReadingWeek.attempted_at.desc()).limit(1))
     return last is not None and (last.error == "content_off" or last.status == "ok" and last.publisher is False)
+
+
+def _lacks_goals(db: Session, site: Site) -> bool:
+    """Последний сбор смотрел цели счетчика, и считать заявки не по чему. Наши цели удалил человек: так и надо."""
+    return (lead_goals.state(site) in (lead_goals.NO_GOALS, lead_goals.UNCLEAR)
+            and db.scalar(select(SiteSetupOp.id).where(
+                SiteSetupOp.site_id == site.id, SiteSetupOp.action == GOALS, SiteSetupOp.status == "done",
+                SiteSetupOp.resource == str(site.metrika_counter_id)).limit(1)) is None)
 
 
 def _unproven(db: Session, conn, site: Site, setup: SiteSetup | None) -> bool:
@@ -516,7 +526,7 @@ class Pass:
             self.find_counter()
             self.webmaster()
             self.data()
-            self.reading()
+            self.settings()
         except AccessLost:
             return
         self.install()
@@ -1038,17 +1048,22 @@ class Pass:
             if self.code_seen and self.data_known:
                 self.need(OTHER_ADDRESS)
 
-    def reading(self) -> None:
-        """Учет чтения статей включает ночной сбор (`counter_reading`). Здесь только просим право, если оно нужно."""
-        if READING not in self.actions or self.counter is None or not y.write_enabled():
+    def settings(self) -> None:
+        """Учет чтения статей и цели-заявки настраивает сбор (`counter_reading`, `counter_goals`). Здесь только просим
+        право, если оно нужно. Одно на обе настройки, поэтому просьба одна."""
+        if not {READING, GOALS} & set(self.actions) or self.counter is None or not y.write_enabled():
             return
         with self.factory() as db:
             setup, conn = db.get(SiteSetup, self.site_id), connections.get(db, self.client_id)
             if setup is None or conn is None or not self.same_account(db):
                 raise Stopped()
-            lacks = _reading_off(db, self.client_id, self.counter) and not reading_granted(conn, setup)
+            site = db.get(Site, self.site_id)
+            wanted = {READING: _reading_off(db, self.client_id, self.counter),
+                      GOALS: site is not None and site.metrika_counter_id == self.counter and _lacks_goals(db, site)}
+            lacks = [a for a, need in wanted.items()
+                     if need and a in self.actions and not setting_granted(conn, setup, a)]
         if lacks:
-            self.ask_access("grant_counter_reading")
+            self.ask_access("grant_" + lacks[0])
 
     def _address(self) -> str:
         """Что счетчик считает по настройкам Метрики. own: только этот сайт; shared: и его, и другие адреса; foreign:
@@ -1952,7 +1967,7 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
     db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id, SiteSetup.status == "active").values(**values))
     if access_renewed:  # отказ относился к прежнему доступу; идущая запись тоже начата с ним
         db.execute(update(SiteSetupOp).where(
-            SiteSetupOp.client_id == client_id, SiteSetupOp.action == "counter_create",
+            SiteSetupOp.client_id == client_id, SiteSetupOp.action.in_(("counter_create", GOALS)),
             SiteSetupOp.status.in_(("sent", "failed")))
             .values(after=SiteSetupOp.after.op("||")(cast({RENEWED: True}, JSONB))))
 
@@ -2240,6 +2255,10 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("counter_create")
     if create or y.write_enabled() and _reading_off(db, client_id, site.metrika_counter_id):
         out.append(READING)  # у нового счетчика сразу, у прежнего, только когда настройка мешает
+    # цели прежнего счетчика еще не смотрели: разрешение берем сразу, иначе о нем пришлось бы спрашивать второй раз
+    if create or y.write_enabled() and not _foreign(setup) and (
+            _lacks_goals(db, site) or setup is None and lead_goals.state(site) is None):
+        out.append(GOALS)
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")
     row = blog.get(db, client_id)

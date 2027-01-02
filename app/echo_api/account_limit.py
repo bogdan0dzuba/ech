@@ -87,6 +87,14 @@ class AccountApi(YandexApi):
     def keep(self) -> None:
         self._kept[self.client_id] = self._got
 
+    def _write_call(self, method, url, token, body=None):
+        """После записи прежний ответ о счетчике или его целях уже неверен: следующее чтение пойдет в Метрику."""
+        try:
+            return super()._write_call(method, url, token, body)
+        finally:
+            if method != "GET":
+                self._got = {u: data for u, data in self._got.items() if not u.startswith(url)}
+
     def _metrika_read(self, token, url):
         if url in self._got:
             return self._got[url]

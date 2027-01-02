@@ -50,6 +50,7 @@ function empty(period: MetricPeriod, reason: string, ya = reason, google = "not_
     done_total: 0,
     planned: { month: null, package: false, queue: [], queue_total: 0, revising: 0, edits_waiting: 0 },
     google_hidden: false,
+    outlook: "Статей на сайте пока нет. Сроки считаем с первой вышедшей статьи.",
   };
 }
 
@@ -128,5 +129,6 @@ export function demoHomeResults(st: MockAnalyticsState, period: MetricPeriod): H
       edits_waiting: 0,
     },
     google_hidden: Boolean(st.support),
+    outlook: "Статьи выходят 45 дней, статей на сайте: 12. Из поиска через статьи уже приходили люди: визитов за все время не меньше 46. Дальше обычно могут появляться обращения.",
   };
 }

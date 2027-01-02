@@ -2054,6 +2054,8 @@ export interface AdminClientCard {
   progress: ClientProgress | null;
   /** Фактов о компании не хватит на оплаченные статьи (Issue #2080). null: хватает, считать рано или не прочиталось. */
   facts?: ClientFactsNeed | null;
+  /** Только команде: дней с первой статьи, если людей из поиска не видно дольше срока (Issue #2203). */
+  outlook_behind?: number | null;
 }
 /** wait: клиента пока не спрашиваем: finds находки с сайта ждут сотрудника, site сайт еще не прочитан. asked_at: спросили, ждем ответа. */
 export interface ClientFactsNeed { enough: number; need: number; wait: "finds" | "site" | null; questions: string[]; asked_at: string | null }
@@ -2996,6 +2998,8 @@ export interface HomeResults {
     edits_waiting: number;
   };
   google_hidden: boolean;
+  /** Чего обычно ждать дальше (Issue #2203), слова сервера. null или нет поля: строки нет. */
+  outlook?: string | null;
 }
 
 export type HomeDone =
@@ -3301,6 +3305,8 @@ export interface MonthlyReport {
   period: DateRange | null;
   previous: DateRange | null;
   site: string | null;
+  /** Чего обычно ждать дальше на конец месяца (Issue #2203). У отчетов, собранных раньше, строки нет. */
+  outlook?: string | null;
   materials: {
     items: MonthMaterial[];
     /** Статей на сайте с начала работы. */

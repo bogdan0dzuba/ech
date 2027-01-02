@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_contribution, article_results, client_progress, metric_days, release_stop
+from echo_api import article_contribution, article_results, client_progress, metric_days, outlook, release_stop
 from echo_api import connections as conns
 from echo_api import service_package as sp
 from echo_api.models import (
@@ -377,4 +377,5 @@ def view(db: Session, client_id, period: str, hide_google: bool = False, today: 
         "done_total": done_total,
         "planned": _planned(db, client_id, today),
         "google_hidden": hide_google,
+        "outlook": outlook.view(db, client_id, today)["text"],
     }

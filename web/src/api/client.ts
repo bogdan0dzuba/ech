@@ -1440,6 +1440,7 @@ export function normalizeClientCard(raw: unknown): AdminClientCard {
     duplicates: (Array.isArray(r.duplicates) ? r.duplicates : []).map(normalizeClientDup),
     progress: normalizeClientProgress(r.progress),
     facts: normalizeFactsNeed(r.facts),
+    outlook_behind: intOrNull(r.outlook_behind),
   };
 }
 
@@ -2677,6 +2678,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       edits_waiting: nonNeg(pl.edits_waiting) ?? 0,
     },
     google_hidden: r.google_hidden === true,
+    outlook: strOrNull(r.outlook),
   };
 }
 
@@ -2870,6 +2872,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
     period: dateRange(head.month),
     previous: dateRange(head.previous_month),
     site: strOrNull(head.site),
+    outlook: strOrNull(head.outlook),
     materials: {
       items: recs(mat.items).filter((m) => typeof m.day === "string").map((m) => ({
         channel: str(m.channel), title: str(m.title), day: str(m.day), url: typeof m.url === "string" && /^https?:\/\//i.test(m.url) ? m.url : null,

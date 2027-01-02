@@ -135,11 +135,6 @@ CLICHES = re.compile(
     r"|раскры\w+ (?:весь |свой )?потенциал|на (?:совершенно |качественно )?новый уровень|как никогда|(?:ключ к успеху|залог успеха)\b"
     r"|(?:мощн|эффективн)\w+ инструмент\w*|(?:подводя|подведем) итог\w*|давайте (?:разбер|рассмотр|погруз)\w+"
     r"|(?:это )?не просто [^.!?\n]{1,60}, а ", re.IGNORECASE)
-# разметка, которую сборщик сайта клиента исполнит вместо показа: те же правила, что в app/echo_api/publishing/repo_format.py
-# (_TEMPLATE_TAGS, _EMPTY_GROUP, _attr_list), тест сверяет их с исходным текстом
-TEMPLATE_TAGS = ("{{", "{%", "{#", "<%", "${")
-EMPTY_GROUP = re.compile(r"\s*+:?\s*+\}")
-
 _stemmer = snowballstemmer.stemmer("russian")
 
 NUM = (r"(?<!\d)(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,4}(?![ \u00a0\u202f]?\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)?)")
@@ -1425,6 +1420,14 @@ def facts_module():
 
 
 @functools.cache
+def repo_module():
+    """Публикатор в репозиторий сайта (app/echo_api/publishing/repo_format.py): у него соседние импорты, поэтому пакетом."""
+    sys.path.append(str(ROOT / "app"))
+    from echo_api.publishing import repo_format
+    return repo_format
+
+
+@functools.cache
 def value_module():
     """Источник ценности темы в начале asset (app/echo_api/topic_value.py): одно правило у набора тем, автора, проверки и сервера."""
     spec = importlib.util.spec_from_file_location("echo_topic_value", ROOT / "app" / "echo_api" / "topic_value.py")
@@ -1530,26 +1533,39 @@ def check_spam(doc: Doc, cfg: dict, review):
         review("keyword-title", f"запрос «{query}» повторен в title")
 
 
-def attr_list(text: str) -> bool:
-    """Непустая группа {...} где угодно, включая код и сущности HTML. Проход линейный."""
-    for form in (text, html.unescape(text)):
-        last, i = form.rfind("}"), form.find("{")
-        while 0 <= i < last:
-            if not EMPTY_GROUP.match(form, i + 1):
-                return True
-            i = form.find("{", i + 1)
-    return False
+# чего сайт из репозитория не примет в тексте markdown, кроме скобок шаблона (их называет template-text)
+REPO_REFUSALS = {
+    "bad_text": ("_bad_chars", "есть управляющий или невидимый служебный знак: удалите его"),
+    "raw_html": ("_has_raw_html", "есть тег или комментарий HTML (например <br> в ячейке таблицы): перепишите без HTML"),
+    "unsafe_link": ("_unsafe_link", "есть ссылка или картинка с адресом без «/» в начале и без http(s):// (например «page.html»): "
+                                    "напишите полный адрес или адрес от «/»"),
+}
 
 
 def check_template(doc: Doc, review):
-    """Статья со скобками шаблона проходит доставку и согласование, а у клиента с выпуском в репозиторий сайта падает при
-    публикации (Issue #936). Канал клиента здесь не виден, поэтому это предупреждение, а не блок."""
-    head = doc.meta.get("title", "") + "\n" + doc.meta.get("description", "")
-    tag = next((t for form in (head, doc.body) for x in (form, html.unescape(form)) for t in TEMPLATE_TAGS if t in x), None)
-    if tag or attr_list(doc.body):
-        review("template-text", (f"в тексте есть «{tag}»" if tag else "в тексте есть фигурные скобки {...}") + ": сайт клиента, "
-               "куда статьи выходят через репозиторий, такую статью не примет, даже в блоке кода. Уберите скобки или "
-               "опишите образец словами")
+    """Статья проходит доставку и согласование, а у клиента с выпуском в репозиторий сайта останавливается только при
+    публикации (Issue #936, #2108). Решают функции самого публикатора. Канал клиента здесь не виден, поэтому это
+    предупреждение, а не блок. Пустой и слишком тяжелый текст блокирует check_import_fields."""
+    rf = repo_module()
+    head = "\n".join(doc.meta.get(k, "") for k in ("title", "description", "segment"))
+    body = doc.body
+    heavy = weight_module().too_heavy(body)  # до разбора: тяжелое тело разбирать нельзя (Issue #1706)
+    tag = next((t for form in (head, body) for x in (form, html.unescape(form)) for t in rf._TEMPLATE_TAGS if t in x), None)
+    braces = not tag and rf._attr_list(body)
+    if tag or braces or not heavy and rf._template_syntax(body, markdown=True):
+        what = (f"в тексте есть «{tag}»" if tag else "в тексте есть фигурные скобки {...}" if braces
+                else "после разбора разметки в тексте получаются скобки шаблона ({{ и подобные)")
+        review("template-text", what + ": сайт клиента, куда статьи выходят через репозиторий, такую статью не примет, "
+               "даже в блоке кода. Уберите скобки или опишите образец словами")
+    bad = [why for check, why in REPO_REFUSALS.values() if (check == "_bad_chars" or not heavy) and getattr(rf, check)(body)]
+    if REPO_REFUSALS["unsafe_link"][1] in bad and ".media/" in body:  # путь своей картинки менять нельзя (Issue #806)
+        bad.append("путь картинки из каталога .media не переписывайте: статью с такой картинкой этот сайт не примет")
+    if any(rf._bad_chars(doc.meta.get(k, "")) for k in ("title", "description", "segment")):
+        review("repo-markdown", "сайт клиента, куда статьи выходят через репозиторий, такую статью не примет: в title, "
+               "description или segment есть управляющий или невидимый служебный знак, удалите его")
+    if bad:
+        review("repo-markdown", "сайт клиента, куда статьи выходят через репозиторий с текстом в markdown, такую статью "
+               "не примет: " + "; ".join(bad))
 
 
 PERSON_LABEL = re.compile(r"\b(?:ИМЯ|ЛИЧНОЕ)\d{1,3}\b")  # как LABEL в app/echo_api/labels.py, тест сверяет
@@ -2050,7 +2066,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
             err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
         if not hidden:
             err("variant-url", "в развернутом посте ссылка прячется в слова: [слова]({{article_url}})")
-        out.append(Finding("review", doc.rel, "variant-long", "длинный пост с картинкой Дзен не взял: писать до 1000 знаков (SOCIAL-POSTS, раздел 7)"))
+        out.append(Finding("review", doc.rel, "variant-long", "длинный пост с картинкой Дзен не взял: писать до 800 знаков (SOCIAL-POSTS, раздел 7)"))
         size = cfg["shingles"]["size"]
         mine = shingles(plain, size)
         copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)

@@ -15,6 +15,8 @@ model`, и в запросе, активе и отрасли не должно �
 Разбор чужих материалов (`research/` входа, docs/TOPIC-RESEARCH.md): запрос и актив не повторяют чужой заголовок, отметка
 «Разбор ...» в reason сверяется с последним файлом. Сервер этого не проверяет: файл на него не доставляется.
 Источник ценности (topic_value.py): asset начинается с источника, его слова в кавычках стоят в брифе. Сервер asset хранит как есть.
+Темам, дословно взятым из прежнего набора того же клиента (query и asset из topics/ входа), отсутствие источника прощается:
+так прежний набор переиздается без переписывания тем.
 Выводы о прежних статьях и страницах (Issue #2067, `returns`): у набора треда поле pages заполнено хотя бы у одной темы
 или стоит пустым списком (страниц о тех же услугах нет), иначе ошибка; группа прежнего набора без прежнего имени в новом
 это замечание: сервер продолжит ее под похожим именем или выводы о ней пропадут. Страница, которую люди уже находят в
@@ -183,9 +185,10 @@ def _words(text: str) -> str:
 
 
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
-          articles: list = (), keys: list = ()) -> tuple[list, list, dict | None]:
+          articles: list = (), keys: list = (), former: list = ()) -> tuple[list, list, dict | None]:
     """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст).
-    keys: строки свежих снимков Вордстата: ими доказывается спрос на страницу отрасли."""
+    keys: строки свежих снимков Вордстата: ими доказывается спрос на страницу отрасли. former: темы прежних наборов
+    (former_sets): теме, чьи query и asset дословно взяты оттуда, источник в начале asset не обязателен (Issue #2146)."""
     if len(body_bytes) > st.MAX_BYTES * 2:  # как маршрут загрузки: тело больше 512 КБ не разбирается
         return [(None, None, CODES["too_large"])], [], None
     try:
@@ -280,7 +283,19 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
             notes.append((i, "asset", "актив короче %d знаков: выгрузка для генерации тему пропустит" % ASSET_MIN))
     if brief is not None and not manual:  # темы сотрудника решает человек; тему без актива отклонит сервер
         found = tv.problems([t["asset"] for t in clean["topics"]], brief.decode("utf-8", "replace"))
-        errors += [(i + 1, "asset", why) for i, why in found if clean["topics"][i]["asset"]]
+        old = {(t["query"], t.get("asset")) for topics in former for t in topics}
+        given, spared = body["topics"], 0  # как в файле: прощается только дословное совпадение
+        for i, why in found:
+            if not clean["topics"][i]["asset"]:
+                continue
+            # только отсутствие источника: названный источник сверяется с брифом и у прежней темы
+            if tv.split(clean["topics"][i]["asset"])[0] is None and (given[i]["query"], given[i].get("asset")) in old:
+                spared += 1
+                continue
+            errors.append((i + 1, "asset", why))
+        if spared:
+            notes.append((None, "asset", "тем из прежних наборов без источника ценности: %d, оставлены как есть; новой теме "
+                                         "и теме с другим query или asset источник обязателен" % spared))
     return errors, notes, clean
 
 
@@ -387,9 +402,11 @@ def main(argv=None) -> int:
     brief_path = args.input / "brief-public.md"
     brief = brief_path.read_bytes() if brief_path.is_file() else None
     raw, pages = args.set.read_bytes(), read_pages(args.input / "site-pages.tsv")
-    errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1])
+    former = [] if args.manual else former_sets(args.input, raw)
+    errors, notes, clean = check(raw, brief, pages, args.manual, read_articles(args.input), wk.client_rows(args.input)[1],
+                                 former)
     if clean is not None and not args.manual:
-        former, listed = former_sets(args.input, raw), args.input / "site-pages.tsv"
+        listed = args.input / "site-pages.tsv"
         names = [list(dict.fromkeys(t["cluster"] for t in topics)) for topics in former]
         more = returns(raw, clean, pages, names, read_found(listed))
         works = at.read(listed.read_text(encoding="utf-8") if listed.is_file() else "")

@@ -181,7 +181,7 @@ class Router:
 
 
 def usage_of(resp):
-    """Подтвержденный расход из ответа роутера или None. Неполный usage не дополняется нулем (как pilot/run_pilot.py)."""
+    """Подтвержденный расход из ответа роутера или None. Неполный usage не дополняется нулем."""
     u = resp.get("usage") if isinstance(resp, dict) else None
     if not isinstance(u, dict):
         return None

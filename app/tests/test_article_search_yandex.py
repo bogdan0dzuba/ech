@@ -16,7 +16,17 @@ from echo_api import article_results as ar
 from echo_api import webmaster_collect as wc
 from echo_api.collect_budget import ClientTimeout
 from echo_api.database import session_factory
-from echo_api.models import ArticleResult, ArticleSearchDay, Client, Publication, YandexQaDay, YandexQaRun, now
+from echo_api.models import (
+    ArticleResult,
+    ArticleSearchDay,
+    Client,
+    JobHealth,
+    Publication,
+    Site,
+    YandexQaDay,
+    YandexQaRun,
+    now,
+)
 from echo_api.yandex_api import QA_PAGE, ApiError, YandexApi, _qa_row
 
 H = {"Origin": ORIGIN}
@@ -375,7 +385,7 @@ def test_threshold_unset_writes_no_spans(web, db, gw, monkeypatch):
 @pytest.mark.parametrize("value", [0, 14, 20, True, "4"])
 def test_threshold_out_of_range_counts_as_unset(db, monkeypatch, value):
     monkeypatch.setattr(ar, "FINAL_DAYS", value)
-    assert ar.final_days(db) is None and ar.measured_final(db)["basis"] == "manual"
+    assert ar.final_days(db, None) is None and ar.measured_final(db)["basis"] == "manual"
 
 
 # ---- порог окончательности меряет сервер (Issue #2069) ---------------------------------------------------------------
@@ -384,7 +394,7 @@ def test_threshold_out_of_range_counts_as_unset(db, monkeypatch, value):
 def measured(db):
     db.expire_all()
     db.rollback()
-    got = ar.measured_final(db)
+    got = ar.measured_final(db, db.scalar(select(YandexQaRun.client_id).limit(1)))
     return got["days"], got["basis"], got["runs"], got["max_age"]
 
 
@@ -423,6 +433,70 @@ def test_revised_old_day_moves_the_threshold_and_leaves_with_its_read(web, db, g
     assert measured(db) == (6, "measured", 7, 5)  # пересмотр старше семи последних измерений больше не действует
     run = db.get(YandexQaRun, (cid, READ.date() + timedelta(days=7)))
     assert (run.checked_days, run.revised_days, run.revised_age) == (13, 1, 5)
+
+
+def put_runs(db, *ages, reads=7, hosts=None):
+    """Сайты с полным измерением; ages: самый старый пересмотр каждого (None: не было), замечен в последнем чтении."""
+    ids = []
+    for i, age in enumerate(ages):
+        client = Client(name="Сайт %d" % i, slug="s%d" % i)
+        db.add(client)
+        db.flush()
+        host = (hosts or {}).get(i, "https:s%d.example:443" % i)
+        db.add(Site(client_id=client.id, url="https://s%d.example" % i, engine="other", webmaster_host_id=host))
+        for n in range(reads):
+            hit = age is not None and n == reads - 1
+            db.add(YandexQaRun(client_id=client.id, read_day=READ.date() + timedelta(days=n), checked_days=13,
+                               revised_days=int(hit), revised_age=age if hit else None))
+        ids.append(client.id)
+    db.commit()
+    return ids
+
+
+def test_one_site_with_an_old_revision_does_not_stop_the_others(db):
+    """Issue #2147: пересмотр возрастом 13 дней у одного сайта. Ему порога нет, остальным осторожные 8 дней."""
+    odd, *rest = put_runs(db, 13, None, 4, None)
+    assert ar.final_days(db, odd) is None
+    assert {ar.final_days(db, cid) for cid in rest} == {8}
+    got = ar.measured_final(db)
+    assert (got["days"], got["confirmed"], got["sites_unset"], got["max_age"]) == (8, 4, 1, 13)
+
+
+@pytest.mark.parametrize("ages, days", [
+    ((13, 13, None), None),  # подтвердил второй сайт: так Яндекс досчитывает, окончательных дней нет ни у кого
+    ((13, 10, None), 11),  # общий возраст тот, что видели оба
+    ((5, None, None), 6), ((9, None, None), 8), ((None, None, None), 3), ((13,), 8),
+    ((13, 13) + (4,) * 1 + (None,) * 27, 8),  # 30 сайтов: нужно три, третий видел 4
+    ((13, 13, 13) + (None,) * 27, None),
+])
+def test_shared_threshold_needs_other_sites(db, ages, days):
+    put_runs(db, *ages)
+    assert ar.measured_final(db)["days"] == days
+
+
+def test_two_projects_of_one_site_do_not_confirm_each_other(db):
+    put_runs(db, 13, 13, None, hosts={0: "https:one.example:443", 1: "https:ONE.example:443/"})
+    assert ar.measured_final(db)["days"] == 8
+
+
+def test_before_full_measurement_one_site_raises_only_itself(db):
+    odd, other = put_runs(db, 10, None, reads=3)
+    assert (ar.final_days(db, odd), ar.final_days(db, other)) == (11, 8)
+
+
+def test_lost_shared_threshold_is_noted_for_the_team_and_taken_back(db, monkeypatch):
+    def state():
+        ar.watch_final(session_factory())
+        db.expire_all()
+        return db.get(JobHealth, "yandex").error
+    ids = put_runs(db, 13, None)
+    assert state() is None  # один сайт: общий порог есть
+    db.execute(YandexQaRun.__table__.update().where(YandexQaRun.client_id == ids[1], YandexQaRun.read_day ==
+                                                    READ.date() + timedelta(days=6)).values(revised_days=1, revised_age=13))
+    db.commit()
+    assert state() == "off:no_final_day"
+    monkeypatch.setattr(ar, "FINAL_DAYS", 14)
+    assert state() is None  # выключено рукой: это решение, а не сбой
 
 
 def test_missed_reads_do_not_measure_and_do_not_age_the_revision(web, db, gw):

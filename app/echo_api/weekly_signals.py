@@ -460,7 +460,7 @@ def _article_window(ctx) -> dict:
     closed = ctx.gate("search")
     if closed is not None:
         return {"reason": _closed_reason(closed)}
-    final = article_results.final_days(ctx.db)
+    final = article_results.final_days(ctx.db, ctx.client_id)
     if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"reason": "monitoring_not_enabled"}
     known, unknown = _published_known(ctx)

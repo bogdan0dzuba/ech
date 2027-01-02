@@ -271,6 +271,14 @@ def _sources_flags(db: Session, client_id, site: Site | None, row: SiteMetric | 
     return ("ok" if days[1] == humans else "differ"), unknown, ai_ads
 
 
+def _human_gaps(db: Session, client_id, subject: str) -> str:
+    from echo_api import metric_days
+
+    last = metric_days._today() - timedelta(days=metric_days.DAY_SOURCES["goals"])
+    rows = metric_days.day_rows(db, client_id, "goals", subject, last - timedelta(days=27), last)
+    return str(sum(metric_days.without_humans(metric_days._data(r)) for r in rows.values())) if rows else "-"
+
+
 def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | None) -> dict:
     """Признаки страниц сайта (решение 872) без значений и адресов, для живой сверки на счетчике Лиды, по окну 28 дней:
     pages= ok, error:<код> (основной код или подробность отчета), skipped:<причина>, - (не собирались для нынешнего
@@ -293,11 +301,14 @@ def _pages_flags(db: Session, client_id, site: Site | None, row: SiteMetric | No
     pagedays= сколько дней подряд собрано, считая от последнего; pagedaysum= ok (визиты дней за окно 28 дней равны
     снимку), near (разница до 2 процентов: поздние поправки Метрики старше недели входят только в снимок), differ,
     nocmp (дни окна собраны не все). pagefound= сколько страниц люди находят в поиске в окне для выводов
-    (решение 2160, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет."""
+    (решение 2160, визитов не меньше article_review.FOUND_VISITS): 0, 1-9, 10-99, 100+; - окна нет.
+    humangaps= у скольких из последних 28 собранных дней есть визиты, но нет визитов без роботов (Issue #2166)."""
     out = {"pages": "-", "pagesum": "-", "pageown": "-", "pageblog": "-", "pagenp": "-", "pageoth": "-",
            "pageseg": "-", "pageblogby": "-", "pagerows": "-", "pvrows": "-", "pvblog": "-", "pvseg": "-",
-           "pagedays": "-", "pagedaysum": "-", "pagefound": "-"}
+           "pagedays": "-", "pagedaysum": "-", "pagefound": "-", "humangaps": "-"}
     subject = sh.subject_of("goals", site) if site is not None else None
+    if subject is not None:
+        out["humangaps"] = _human_gaps(db, client_id, subject)
     win = db.get(SitePageWindow, (client_id, "28"))
     if win is None or subject is None or win.subject != subject:
         return out
@@ -1050,20 +1061,23 @@ def _pages_line(s: dict) -> str:
 
 def _page_days_line(s: dict) -> str:
     """Страницы по дням (Issue #760) своей строкой: в metrika/pages они не помещаются в тот же предел."""
-    return "  metrika/page days: pagedays=%s pagedaysum=%s pagefound=%s" % (
-        s.get("pagedays", "-"), s.get("pagedaysum", "-"), s.get("pagefound", "-"))
+    return "  metrika/page days: pagedays=%s pagedaysum=%s pagefound=%s humangaps=%s" % (
+        s.get("pagedays", "-"), s.get("pagedaysum", "-"), s.get("pagefound", "-"), s.get("humangaps", "-"))
 
 
 def final_line(db: Session) -> str:
-    """Порог окончательности дня Яндекса и замер за последние прогоны (Issue #2069): возрасты и число дней."""
+    """Порог окончательности дня Яндекса и замер за последние прогоны (Issue #2069): возрасты, число дней и сайтов.
+    confirmed: возраст, который подтвердили другие сайты; sites_unset: сайты без порога из-за своего пересмотра."""
     try:
         m = article_results.measured_final(db)
     except Exception as exc:  # noqa: BLE001 - сводка по клиентам важнее одной строки
         db.rollback()
         return "yandex final day: failed (%s)" % _code(type(exc).__name__.lower())
     return ("yandex final day: qa_threshold_unset=%d days=%s basis=%s runs=%d/%d revised_runs=%d revised_days=%d "
-            "oldest=%s" % (m["days"] is None, m["days"] or "-", m["basis"], m["runs"], article_results.FINAL_RUNS,
-                           m["revised_runs"], m["revised_days"], "-" if m["max_age"] is None else m["max_age"]))
+            "oldest=%s sites=%d confirmed=%s sites_unset=%d" % (
+                m["days"] is None, m["days"] or "-", m["basis"], m["runs"], article_results.FINAL_RUNS,
+                m["revised_runs"], m["revised_days"], "-" if m["max_age"] is None else m["max_age"], m["sites"],
+                "-" if m["confirmed"] is None else m["confirmed"], m["sites_unset"]))
 
 
 def render(views: list[dict], moment: datetime) -> list[str]:

@@ -128,7 +128,7 @@ class Inputs:
     # ---------- чтение ----------
 
     def _load_yandex(self) -> None:
-        self.final = article_results.final_days(self.db)
+        self.final = article_results.final_days(self.db, self.client_id)
         self.host = sh.norm_subject(sh.subject_of("search", self.site) or "") if self.site is not None else ""
         self.qa, self.shown, self.yandex_windows = {}, {}, None
         # отключенный Яндекс строк не стирает, но судить по ним уже нельзя: экран их тоже не показывает

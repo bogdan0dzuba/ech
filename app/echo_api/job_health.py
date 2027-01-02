@@ -18,6 +18,8 @@
   перед простоем стоят не одновременно, поэтому ждать, пока срок выйдет у всех, нельзя (Issue #1811);
 - потеря (`lost`: отчет собран, но в очередь Telegram не встал) сама не повторяется и не чинится следующим проходом,
   поэтому у нее своя строка `report_queue`: сообщаем сразу, удачные проходы и сбои сборки отчетов ее не трогают;
+- выводы выключились сами (`off`: у дней Яндекса пропал общий порог окончательности, Issue #2147): строка
+  `yandex`, сообщаем сразу и один раз, суточный сбор подтверждает или снимает;
 - сообщение одно на сбой, все работы одной таблицей; снова, только когда работа успела получиться. В нем же работы,
   которые падают не первый раз, но срока еще не прошли: причина обычно общая. Не доставлено: повтор раз в `RETRY`;
 - запись итога никогда не роняет саму работу. База недоступна: итог не записан, об этом сообщает `ops/echo-watch`.
@@ -48,6 +50,7 @@ ENOUGH = 3  # столько ошибок подряд нужно для соо�
 _T = TypeVar("_T")
 ALL = "all:"  # проход прошел, но удачного результата в нем нет ни одного
 LOST = "lost:"  # результат потерян насовсем: повтора не будет
+OFF = "off:"  # работа идет, но часть выводов выключилась сама: сообщаем сразу
 DOWN = timedelta(minutes=15)  # обходы отмечаются раз в 1-10 минут: все молчат дольше, значит стоит API
 
 
@@ -65,6 +68,7 @@ JOBS = {
     "monthly_report": Job("Сборка месячных отчетов"),
     "digest": Job("Сводки и отчеты клиентам в Telegram", timedelta(hours=1)),
     "report_queue": Job("Отчеты клиентам в очередь Telegram", event=True),  # пишет только `lost`
+    "yandex": Job("Выводы о статьях по Яндексу", event=True),  # пишет суточный сбор Вебмастера
     "stall": Job("Поиск застрявших клиентов"),
     "queue": Job("Таблица команде «Ждет вас»"),
     "format_requests": Job("Сообщения о формате статей"),
@@ -139,6 +143,11 @@ def lost(what: str, now: Optional[datetime] = None) -> None:
     failed("report_queue", LOST + what, now)
 
 
+def off(job: str, why: str, now: Optional[datetime] = None) -> None:
+    """Выводы выключились сами: работа исправна, но результата по ним нет."""
+    failed(job, OFF + why, now)
+
+
 def idle(job: str, now: Optional[datetime] = None) -> None:
     values = {"last_run_at": now or datetime.now(UTC)}
     _upsert(job, values | {"errors": 0}, values)
@@ -211,7 +220,7 @@ def _state(row: JobHealth, moment: datetime) -> Optional[str]:
     job = JOBS[row.job]
     if job.sweep and moment - row.last_run_at >= job.limit:
         return "silent"
-    if (row.error or "").startswith(LOST):
+    if (row.error or "").startswith((LOST, OFF)):
         return "late" if row.last_error_at and moment - row.last_error_at <= GAP else None
     if row.failing_since is None or row.last_error_at is None or moment - row.last_error_at > RECENT:
         return None
@@ -230,6 +239,9 @@ def _reason(row: JobHealth, state: str) -> str:
     error, why = row.error or "", ""
     if error.startswith(LOST):
         return "отчет клиента собран, но в очередь Telegram не поставлен, повтора не будет"
+    if error.startswith(OFF):
+        return ("Яндекс менял числа почти двухнедельной давности сразу у нескольких сайтов, выводы о статьях по Яндексу "
+                "у всех клиентов остановлены")
     if error.startswith(ALL):
         error, why = error[len(ALL):], "проход идет, но удачных результатов нет, "
     return "%sошибок подряд: %d%s" % (why, row.errors, " (%s)" % error if error else "")
@@ -245,7 +257,7 @@ def message(rows: list[tuple[JobHealth, str]]) -> str:
     cells = [[JOBS[r.job].title, _at(r.last_run_at if state == "silent" else r.failing_since), _at(r.last_ok_at),
               _reason(r, state)] for r, state in rows]
     plain = [HEAD, ""] + ["- %s: не удается с %s, последний удачный проход: %s, %s." % tuple(c) for c in cells]
-    foot = FOOT if any((r.error or "").startswith(LOST) for r, _ in rows) else RETRIES + FOOT
+    foot = FOOT if any((r.error or "").startswith((LOST, OFF)) for r, _ in rows) else RETRIES + FOOT
     return tg_format.Alert("\n".join(plain + ["", foot]), "<h3>%s</h3>%s<footer>%s</footer>" % (
         HEAD, tg_format.table(["Работа", "Не удается с", "Последний удачный проход", "Что происходит"], cells),
         tg_format.esc(foot)))
@@ -259,7 +271,7 @@ def current(db, moment: datetime) -> tuple[list[JobHealth], list[JobHealth], lis
     rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
     silent = [row for row in rows if _state(row, moment) == "silent"]
     failing = [row for row in rows if row.errors and row not in silent
-               and not ((row.error or "").startswith(LOST) and _state(row, moment) is None)]  # давняя потеря
+               and not ((row.error or "").startswith((LOST, OFF)) and _state(row, moment) is None)]  # давняя потеря
     return [row for row in rows if not JOBS[row.job].event], silent, failing
 
 

@@ -106,7 +106,8 @@ def test_digest_failure_keeps_the_exit_code_and_is_recorded(db, team, monkeypatc
 def test_every_work_of_the_run_is_known():
     works = [work.job for work in (*sender.WORKS, sender.CHANNEL)]
     sweeps = [name for name, job in job_health.JOBS.items() if job.sweep]
-    assert sorted(works + sweeps + ["report_queue"]) == sorted(job_health.JOBS)  # report_queue пишет сборка
+    events = ["report_queue", "yandex"]  # пишут сборка отчетов и суточный сбор Вебмастера
+    assert sorted(works + sweeps + events) == sorted(job_health.JOBS)
 
 
 def outcome(db, monkeypatch, result, hour=12, **work):
@@ -710,6 +711,21 @@ def test_lost_report_is_told_at_once_and_nothing_hides_it(db, team, monkeypatch,
     assert report(now + HOUR + timedelta(minutes=1)) == 1 and len(team) == 2 and "повтора не будет" in team[1]
     assert report(now + 2 * HOUR) == 1 and len(team) == 2  # доставлено: не повторяем
     assert "report_queue/1/lost:queue_error" in job_health.summary(db, now)
+
+
+def test_switched_off_conclusions_are_told_once_until_they_come_back(db, team):
+    """Issue #2147: общий порог дней Яндекса пропал. Суточный сбор подтверждает это каждую ночь, сообщение одно."""
+    start = datetime.now(UTC) - 7 * 24 * HOUR
+    for night in range(3):
+        job_health.off("yandex", "no_final_day", start + night * 24 * HOUR)
+        assert report(start + night * 24 * HOUR) == 1
+    assert len(team) == 1 and "выводы о статьях по Яндексу у всех клиентов остановлены" in team[0]
+    assert "пробовать сам" not in team[0]
+    assert "yandex/3/off:no_final_day" in job_health.summary(db, start + 48 * HOUR)
+    job_health.ok("yandex", start + 72 * HOUR)
+    assert report(start + 72 * HOUR) == 0 and "failing=-" in job_health.summary(db, start + 72 * HOUR)
+    job_health.off("yandex", "no_final_day", start + 96 * HOUR)
+    assert report(start + 96 * HOUR) == 1 and len(team) == 2
 
 
 def test_next_week_loss_is_told_again_and_an_old_one_leaves_the_numbers(db, team):

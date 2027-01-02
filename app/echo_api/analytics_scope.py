@@ -20,7 +20,8 @@ rest. Числа «весь сайт» считает metric_days (решени�
   источника goals: в ответе ключ visits_organic, подпись говорит «из поиска». Остальные страницы это тот же отчет минус
   страницы статей.
 - Яндекс Вебмастер (search): показы и клики Яндекса по адресам статей по дням (article_search_day, решение 154) только
-  когда сбор включен и дни окончательные (article_results.final_days). Остальные страницы не считаются: итог сайта и
+  когда сбор включен и дни окончательные (article_results.final_days; последние дни, которые Яндекс досчитывает, в
+  сумму не входят и названы). Остальные страницы не считаются: итог сайта и
   мониторинг запросов считаются на разных основах.
 - google_genai, google_traffic: разреза по страницам нет.
 
@@ -253,14 +254,13 @@ def _from_snapshot(db: Session, client_id, out: dict, source: str, scope: str, p
 
 def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> dict:
     """Показы и клики Яндекса по адресам статей по дням за период ответа (и прежний период той же длины). День
-    засчитывается, только когда он прочитан окончательным (read_age не меньше article_results.final_days), как в
-    недельном отчете: нет такого дня в периоде, числа периода нет (не ноль). Считаются только вышедшие и не снятые
+    засчитывается, только когда он прочитан окончательным (read_age не меньше article_results.final_days): нет такого
+    дня внутри периода, числа периода нет (не ноль). Последние дни, которые Яндекс еще досчитывает, число не прячут
+    (Issue #2089): сумма по последний окончательный день (scope.data_to), остальные дни missing и посчитаны в
+    days_missing, прежний период той же длины, что посчитанная часть. Считаются только вышедшие и не снятые
     статьи: до выхода первой статьи день не наш (state empty, не ноль), окно без наших статей дает no_articles, прежнее
     окно, начатое до первой статьи, не сравнивается. Дни хранятся QA_RETAIN_DAYS: окно старше этого не считается
     (older_than_history). not_covered: статьи, у которых за окончательный день окна нет строки (вне охвата чтения)."""
-    final = article_results.final_days(db)
-    if final is None:
-        return _empty(out, "monitoring_not_enabled")
     cur = body.get("current")
     if cur is None:
         # источник закрыт или сбор не шел: статус и причина сайта (не подключен, нет прав, сбой, идет первый сбор),
@@ -271,9 +271,11 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
         return _empty(out, reason, keep)
     if not article_results.search_was_read(db, client_id):
         return _empty(out, "monitoring_not_enabled")
+    final = article_results.final_days(db, client_id)
+    if final is None:  # порога нет: Яндекс меняет дни до самого конца двух недель, окончательных нет
+        return _empty(out, "days_not_final")
     first, last = date.fromisoformat(cur["from"]), date.fromisoformat(cur["to"])
     n = (last - first).days + 1
-    prev_first = first - timedelta(days=n)
     pubs = {pid: day for pid, _url, day in article_results.site_pages(db, client_id, limit=None) if day <= last}
     if not pubs:
         return _empty(out, "no_articles")
@@ -282,12 +284,12 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     subject = sh.norm_subject(sh.subject_of("search", site) or "")
     qa = {r.day: r for r in db.scalars(select(YandexQaDay).where(
-        YandexQaDay.client_id == client_id, YandexQaDay.day >= prev_first, YandexQaDay.day <= last))}
+        YandexQaDay.client_id == client_id, YandexQaDay.day >= first - timedelta(days=n), YandexQaDay.day <= last))}
     sums, rows_of = {}, {}
     for pid, d, imp, clk in db.execute(select(ArticleSearchDay.publication_id, ArticleSearchDay.day,
                                               ArticleSearchDay.impressions, ArticleSearchDay.clicks).where(
             ArticleSearchDay.client_id == client_id, ArticleSearchDay.publication_id.in_(list(pubs)),
-            ArticleSearchDay.day >= prev_first, ArticleSearchDay.day <= last)):
+            ArticleSearchDay.day >= first - timedelta(days=n), ArticleSearchDay.day <= last)):
         total = sums.get(d, (0, 0))
         sums[d] = (total[0] + int(imp), total[1] + int(clk))
         rows_of.setdefault(pid, set()).add(d)
@@ -315,9 +317,20 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
                 "days_missing": sum(1 for p in pts if p["state"] == "missing"),
                 "days_without_articles": sum(1 for p in pts if p["state"] == "empty")}, pts
 
-    cur_w, pts = window(first, last)
-    out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
     final_days = [first + timedelta(days=i) for i in range(n) if day_ok(first + timedelta(days=i))]
+    until = max(final_days, default=last)
+    # дни после последнего окончательного ждут своего срока; старше (сбор стоял) уже не досчитаются, числа нет.
+    # Запас в день на пропущенное чтение
+    if until < last and (today_msk() - until).days > final + 2:
+        until = last
+    cur_w, pts = window(first, until)
+    if until < last:
+        tail = [point(until + timedelta(days=i)) for i in range(1, (last - until).days + 1)]
+        pts += tail
+        cur_w.update(to=last.isoformat(), days=n, days_missing=cur_w["days_missing"] + len(tail))
+    counted = (until - first).days + 1
+    prev_first = first - timedelta(days=counted)
+    out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
     not_covered = sum(1 for pid, day in pubs.items()
                       if any(d >= day and d not in rows_of.get(pid, ()) for d in final_days))
     out["scope"].update(basis="yandex_webmaster_queries_by_page", articles=len(pubs), not_covered=not_covered,
@@ -327,6 +340,8 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     if all(v is None for v in cur_w["values"].values()):
         return _empty(out, "days_not_final")
     out["status"] = "ok"
+    if until < last:
+        out["scope"]["data_to"] = until.isoformat()
     if period == "start":
         out["compare_reason"], out["no_control"] = "no_previous_period", True  # «с начала» с прежним не сравнивается
         return out

@@ -178,7 +178,7 @@ export default function EngineStatus() {
       <PageHead title="Состояние движка">
         <button type="button" className="btn" onClick={() => { setAsked((n) => n + 1); q.retry(); }} disabled={q.status === "loading"}>Обновить</button>
       </PageHead>
-      <SendingHold version={asked} onReleased={q.retry} />
+      <SendingHold version={asked} onChanged={q.retry} />
       {q.status === "loading" && <LoadingBlock label="Считаем состояние движка" />}
       {q.status === "error" && (q.error instanceof ApiRequestError && q.error.status === 403
         ? <SuperAdminOnlyNotice />

@@ -2,6 +2,8 @@
 export const timings = {
   "adminSendingHold": {"iphone13": 5000, "desktop": 5000},
   "adminHoldAgain": {"iphone13": 5000, "desktop": 5000},
+  "adminIndexGate": {"iphone13": 5000, "desktop": 5000},
+  "adminPanelQuestion": {"iphone13": 5000, "desktop": 5000},
   "adminSitePicker": {"iphone13": 8000, "desktop": 8000},
   "oneLookPlan": {"iphone13": 8000, "desktop": 8000},
   "oneLookSite": {"iphone13": 12500, "desktop": 12500},

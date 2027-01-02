@@ -1273,6 +1273,28 @@ export interface AiPanelIssue {
   keys: string[];
   value: string | null;
 }
+/** Калитка индексации клиента: итог последнего расчета и пороги. closed_since держится и тогда, когда данных стало мало. */
+export interface IndexGate {
+  enabled: boolean;
+  min_share: number;
+  min_pages: number;
+  custom: { min_share: number | null; min_pages: number | null };
+  defaults: { min_share: number; min_pages: number };
+  limits: { min_share: [number, number]; min_pages: [number, number] };
+  min_age_days: number;
+  fresh_days: number;
+  reopen_margin: number;
+  state: "open" | "closed" | "insufficient" | null;
+  reason: string | null;
+  sample: number | null;
+  in_search: number | null;
+  no_data: number | null;
+  share: number | null;
+  evaluated_at: string | null;
+  closed_since: string | null;
+  publishing_paused: boolean;
+  pause_reason: string;
+}
 /** Список вопросов клиента к нейросетям в админке. */
 export interface AiPanelDraft {
   version: number;
@@ -5574,6 +5596,7 @@ export interface Api {
   dropAiPanel(clientId: string): Promise<AiPanelAdmin>;
   approveAiPanel(clientId: string): Promise<AiPanelAdmin>;
   setAiPanelQuestion(clientId: string, key: string, text: string): Promise<AiPanelAdmin>;
+  addAiPanelQuestion(clientId: string, text: string, kind: "general" | "branded"): Promise<AiPanelAdmin>;
   removeAiPanelQuestion(clientId: string, key: string): Promise<AiPanelAdmin>;
   /** Названия компании; домены и конкуренты уходят прежними: сервер заменяет весь набор. */
   setAiPanelBrands(clientId: string, brands: string[], keep: Pick<AiPanelDraft, "domains" | "competitors">): Promise<AiPanelAdmin>;
@@ -5682,6 +5705,9 @@ export interface Api {
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
   sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
   getGoogleCheck(clientId: string): Promise<GoogleCheck>;
+  /** GET, PUT /api/admin/clients/{id}/index-gate: берет ли Яндекс новые статьи в поиск, раздел «clients» (docs/INDEX-GATE.md). null: порог по умолчанию. */
+  getIndexGate(clientId: string): Promise<IndexGate>;
+  setIndexGate(clientId: string, input: { enabled: boolean; min_share: number | null; min_pages: number | null }): Promise<IndexGate>;
   /** Отметка сотрудника. note: что написал Google, только у found. paused_now: запись поставила паузу публикаций. */
   markGoogleCheck(clientId: string, result: "clean" | "found", note?: string): Promise<GoogleCheck & { paused_now: boolean }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */

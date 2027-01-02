@@ -228,7 +228,9 @@ def get_checker() -> Checker:
 
 
 def _aad_field(site_url: str, username: str) -> str:
-    return "app_password|%s|%s" % (site_url, username)
+    """Логин WordPress может содержать «|», поэтому в адресе он экранирован: иначе две разные пары (адрес, логин)
+    дали бы одну привязку. В принятых адресах нет ни «|», ни «%»: сохраненные пароли читаются как прежде."""
+    return "app_password|%s|%s" % (site_url.replace("%", "%25").replace("|", "%7C"), username)
 
 
 def _encrypt(client_id, site_url, username, password) -> bytes:

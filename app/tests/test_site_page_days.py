@@ -483,9 +483,9 @@ def test_numbers_summary_compares_days_with_the_snapshot(db, gw, world):
         return line.split(": ")[1]
 
     cid = setup_client(db, world)
-    assert flags() == "pagedays=- pagedaysum=- pagefound=-"
+    assert flags() == "pagedays=- pagedaysum=- pagefound=- humangaps=-"
     assert collect(gw, world, cid) == "ok"
-    assert flags() == "pagedays=%d pagedaysum=ok pagefound=1-9" % spd.BACKFILL_DAYS
+    assert flags() == "pagedays=%d pagedaysum=ok pagefound=1-9 humangaps=-" % spd.BACKFILL_DAYS
     day = db.scalar(select(SitePageDay).where(SitePageDay.day == last_day()))
     day.data = {**day.data, "total": [15, 0, 0]}
     db.commit()
@@ -495,11 +495,11 @@ def test_numbers_summary_compares_days_with_the_snapshot(db, gw, world):
     assert "pagedaysum=differ" in flags()
     db.execute(delete(SitePageDay).where(SitePageDay.day == last_day() - timedelta(days=5)))
     db.commit()
-    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=1-9"
+    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=1-9 humangaps=-"
     row = db.get(SitePageWindow, (cid, "90"))
     row.data = {k: v for k, v in row.data.items() if k != "closed"}
     db.commit()
-    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=-"  # окна для выводов нет: не ноль страниц
+    assert flags() == "pagedays=5 pagedaysum=nocmp pagefound=- humangaps=-"  # окна для выводов нет: не ноль страниц
 
 
 def test_days_before_the_counter_are_collected_as_empty(db, gw, world, monkeypatch):

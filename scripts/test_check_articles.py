@@ -1477,6 +1477,14 @@ class RepoRefusals(Base):
                 ca.check_template(doc, lambda c, m: found.append((c, m)))
                 self.assertEqual([c for c, _ in found], ["repo-markdown"])
                 self.assertIn("title, description или segment", found[0][1])
+                self.assertNotIn("markdown", found[0][1])  # поля шапки публикатор не примет при любом формате тела
+
+    def test_own_picture_advice_keeps_its_path(self):
+        found = []
+        body = "![план](01-a.media/plan.png)"
+        ca.check_template(ca.Doc(Path("a.md"), "a.md", {}, body, body), lambda c, m: found.append(m))
+        self.assertIn("путь картинки из каталога .media не переписывайте", found[0])
+        self.assertIsNotNone(self._refusal(body))
 
     def test_heavy_body_is_not_parsed(self):
         """Тяжелое тело разбирать нельзя (Issue #1706): его и так блокирует body-heavy."""

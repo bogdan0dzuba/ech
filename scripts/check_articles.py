@@ -1561,8 +1561,11 @@ def check_template(doc: Doc, review):
         review("template-text", what + ": сайт клиента, куда статьи выходят через репозиторий, такую статью не примет, "
                "даже в блоке кода. Уберите скобки или опишите образец словами")
     bad = [why for check, why in REPO_REFUSALS.values() if (check == "_bad_chars" or not heavy) and getattr(rf, check)(body)]
+    if REPO_REFUSALS["unsafe_link"][1] in bad and ".media/" in body:  # путь своей картинки менять нельзя (Issue #806)
+        bad.append("путь картинки из каталога .media не переписывайте: статью с такой картинкой этот сайт не примет")
     if any(rf._bad_chars(doc.meta.get(k, "")) for k in ("title", "description", "segment")):
-        bad.append("в title, description или segment есть управляющий или невидимый служебный знак: удалите его")
+        review("repo-markdown", "сайт клиента, куда статьи выходят через репозиторий, такую статью не примет: в title, "
+               "description или segment есть управляющий или невидимый служебный знак, удалите его")
     if bad:
         review("repo-markdown", "сайт клиента, куда статьи выходят через репозиторий с текстом в markdown, такую статью "
                "не примет: " + "; ".join(bad))

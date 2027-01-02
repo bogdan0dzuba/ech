@@ -197,14 +197,15 @@ def test_link_consent_counts_only_after_the_page_named_the_setting(db):
     setup, conn = ss.setup_of(db, cid), connections.get(db, cid)
     conn.delegated_domain = setup.host
     setup.account_mark = ss._account_mark(conn)  # сотрудник подтвердил, чей аккаунт
-    for at, want in ((None, "grant"), (ss.READING_SAID - timedelta(seconds=1), "grant"), (ss.READING_SAID, None)):
+    said = ss.SAID[ss.READING]
+    for at, want in ((None, "grant"), (said - timedelta(seconds=1), "grant"), (said, None)):
         conn.write_consent_at = at
         db.commit()
-        assert ss.reading_block(db, cid, str(NUM)) == want
+        assert ss.setting_block(db, cid, str(NUM), ss.READING) == want
     setup.account_mark = None
     db.commit()
-    assert ss.reading_block(db, cid, str(NUM)) == "consent"
-    assert ss.reading_block(db, cid, "777") == "access"
+    assert ss.setting_block(db, cid, str(NUM), ss.READING) == "consent"
+    assert ss.setting_block(db, cid, "777", ss.READING) == "access"
 
 
 # ---- обрыв, отказ, чужие правки -----------------------------------------------------------------------------------
@@ -319,14 +320,14 @@ def test_unknown_write_to_the_previous_counter_is_not_this_one(db):
 
 def test_restored_database_and_changed_address_forbid_writing(db, monkeypatch):
     cid = client(db)
-    assert ss.reading_block(db, cid, str(NUM)) is None
+    assert ss.setting_block(db, cid, str(NUM), ss.READING) is None
     with monkeypatch.context() as m:
         m.setattr(ss.restore_guard, "outbound_block", lambda *a: "restore_hold")
-        assert ss.reading_block(db, cid, str(NUM)) == "hold"
+        assert ss.setting_block(db, cid, str(NUM), ss.READING) == "hold"
     db.execute(update(Site).where(Site.client_id == cid).values(url="https://drugoy.ru"))
     db.commit()
     db.expire_all()
-    assert ss.reading_block(db, cid, str(NUM)) == "consent"
+    assert ss.setting_block(db, cid, str(NUM), ss.READING) == "consent"
 
 
 def test_reading_state_of_another_project_with_the_same_counter_is_not_ours(db):
@@ -405,7 +406,7 @@ def test_new_counter_consent_covers_reading(db):
     db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=None))
     db.commit()
     codes = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
-    assert codes[:2] == ["counter_create", ss.READING]
+    assert codes[:3] == ["counter_create", ss.READING, ss.GOALS]
 
 
 def test_setup_asks_for_the_right_only_when_reading_is_off(db):

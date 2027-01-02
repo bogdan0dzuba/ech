@@ -7,7 +7,8 @@
    (docs/SEO-INTEGRATIONS.md, раздел 7): все визиты и визиты без роботов (фильтр `ym:s:isRobot=='No'`, Issue #606)
    и заявки, то есть достижения только целей-заявок (Issue #603, echo_api.lead_goals);
    цели читаются, когда что-то отмечено (проверить, что отмеченные цели еще есть в счетчике) и когда человек целей не
-   выбирал: тогда сервер сам берет однозначные (_auto_goals, Issue #2005);
+   выбирал: тогда сервер сам берет однозначные (_auto_goals, Issue #2005), а если их нет и клиент разрешил, создает
+   (counter_goals, Issue #2233);
 3. числа пишутся в site_metric источником «goals» через site_health.record, сбой через record_error;
 4. после удачной записи итогов тем же токеном собираются визиты и заявки по источнику визита по дням
    (echo_api.traffic_sources, Issue #613); их сбой пишется отдельно и итоги не меняет, наша ошибка в них дает исход
@@ -58,7 +59,7 @@ from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, lead_goals, service_hold
+from echo_api import counter_goals, crypto, lead_goals, service_hold
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
 from echo_api import traffic_sources as ts
@@ -177,13 +178,31 @@ def fetch(api, token: str, counter: int, first: datetime, last: datetime, lead_i
             "leads_set": lead_goals.fingerprint(ids) if leads is not None else None}
 
 
-def _auto_goals(db: Session, api, token: str, client_id, counter: int,
-                budget: Budget | None = None) -> tuple[list[int], list | None]:
-    """Человек целей не выбирал: взять однозначные цели счетчика (Issue #2005). Возвращает (цели-заявки этого прогона,
-    прочитанный список целей). Список не прочитан: в этом прогоне заявок нет, визиты собираются, взятый раньше набор
-    остается до следующего сбора; исключение rate_limited, при нем аккаунт ждет, как при любом запросе. Запись под
-    блокировкой строки сайта, как в lead_goals_routes.choose: человек или смена счетчика успели раньше, значит
-    действует их выбор."""
+def _create_goals(factory, api, token: str, client_id, counter: int, goals: list, budget: Budget | None,
+                  notes: Counter | None) -> list:
+    """Считать заявки не по чему: создать цели в счетчике, если клиент это разрешил (Issue #2233, counter_goals). Список
+    целей после этого; сбой оставляет прежний, сбор чисел идет дальше."""
+    try:
+        done = counter_goals.ensure(factory, client_id, api, token, counter, goals, budget)
+        for word in done:
+            log.info("метрика клиента %s: цели-заявки: %s", client_id, word)
+            if notes is not None:
+                notes["goals_" + word] += 1
+        return api.metrika_goals(token, counter) if "created" in done else goals
+    except ApiError as e:
+        if e.code == "rate_limited":
+            raise
+        log.info("метрика клиента %s: цели-заявки не созданы (%s)", client_id, e.code)
+        return goals
+
+
+def _auto_goals(factory, db: Session, api, token: str, client_id, counter: int, budget: Budget | None = None,
+                notes: Counter | None = None) -> tuple[list[int], list | None]:
+    """Человек целей не выбирал: взять однозначные цели счетчика (Issue #2005), а если их нет, создать. Возвращает
+    (цели-заявки этого прогона, прочитанный список целей). Список не прочитан: в этом прогоне заявок нет, визиты
+    собираются, взятый раньше набор остается до следующего сбора; исключение rate_limited, при нем аккаунт ждет, как
+    при любом запросе. Запись под блокировкой строки сайта, как в lead_goals_routes.choose: человек или смена счетчика
+    успели раньше, значит действует их выбор."""
     if budget is not None:
         budget.check()
     try:
@@ -193,6 +212,7 @@ def _auto_goals(db: Session, api, token: str, client_id, counter: int,
             raise
         log.info("метрика клиента %s: список целей не прочитан (%s)", client_id, e.code)
         return [], None
+    goals = _create_goals(factory, api, token, client_id, counter, goals, budget, notes)
     try:
         site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                          .execution_options(populate_existing=True))
@@ -267,7 +287,7 @@ def _collect_locked(factory, gateway, api, client_id, budget: Budget | None = No
             first, last = period(started)
             try:
                 if by_server:
-                    picked, goals = _auto_goals(db, api, token, client_id, counter, budget)
+                    picked, goals = _auto_goals(factory, db, api, token, client_id, counter, budget, notes)
                 numbers = fetch(api, token, counter, first, last, picked, budget, goals)
             except ApiError as e:
                 _fail(db, client_id, subject, ERROR_MAP.get(e.code, "error"), started)

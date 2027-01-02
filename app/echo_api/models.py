@@ -1633,7 +1633,7 @@ class PageMergeItem(Base):
 
 SETUP_STATUSES = ("off", "active", "done", "expired")
 SETUP_ACTIONS = ("counter_create", "webmaster_add", "install_blog", "install_wordpress", "install_repo",
-                 "counter_reading")
+                 "counter_reading", "counter_goals")
 SETUP_OP_STATUSES = ("sent", "unknown", "done", "failed", "rolling_back", "rolled_back")
 
 

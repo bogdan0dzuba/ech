@@ -6,7 +6,7 @@ docs/SITE-SETUP.md, раздел 4). Раньше это делал челове
 
 Правила:
 - Пишем только с согласием на действие counter_reading, правом metrika:write и в счетчик этого сайта
-  (`site_setup.reading_block`). Иначе ничего не меняем: чего не хватает, скажет карточка «Настройка сайта».
+  (`site_setup.setting_block`). Иначе ничего не меняем: чего не хватает, скажет карточка «Настройка сайта».
 - Меняем одно поле publisher_options. После записи счетчик перечитывается: если изменилось что-то из KEPT, возвращаем
   прежнее, и до разбора человеком (`SIDE_SINCE`) больше ни одному клиенту не пишем, а сбор каждую ночь завершается
   сбоем (`ALARM`).
@@ -119,7 +119,7 @@ def _open(factory, client_id, subject: str, before: dict, after: dict):
     """(номер строки журнала, None) или (None, почему не пишем). Согласие, право и остановка клиента перечитываются
     здесь, прямо перед записью."""
     with factory() as db:
-        block = site_setup.reading_block(db, client_id, subject)
+        block = site_setup.setting_block(db, client_id, subject, ACTION)
         if block is not None:
             return None, "no_" + block
         if db.scalar(select(SiteSetupOp.id).where(SiteSetupOp.action == ACTION, SiteSetupOp.error == SIDE,

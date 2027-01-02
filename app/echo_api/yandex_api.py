@@ -645,6 +645,17 @@ class YandexApi:
         except (KeyError, TypeError, ValueError, AttributeError):
             raise ApiError("bad_response") from None
 
+    def metrika_create_goal(self, token, counter_id, goal):
+        """POST /management/v1/counter/{id}/goals, право metrika:write: новая цель {"name", "type", "conditions"}.
+        Возвращает ее номер. Повтор создает вторую такую же, поэтому вызывающий пишет операцию в журнал до вызова
+        (counter_goals). Ошибки как у metrika_create_counter."""
+        status, data = self._write_call("POST", METRIKA_GOALS % _positive_id(counter_id), token, {"goal": goal})
+        self._metrika_written(status)
+        try:
+            return _positive_id(data["goal"]["id"])
+        except (KeyError, TypeError, ValueError):
+            raise ApiError("bad_response") from None
+
     def metrika_totals(self, token, counter_id, metrics, date_from, date_to, filters=None):
         """GET /stat/v1/data без группировок: итоги за даты date_from..date_to включительно (date, день по часовому
         поясу счетчика). metrics: ym:s:visits и ym:s:goal<номер>reaches, до METRIKA_MAX_METRICS. Возвращает

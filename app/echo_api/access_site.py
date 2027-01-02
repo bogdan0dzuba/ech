@@ -91,7 +91,8 @@ STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_may
               "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo",
               "site_no_https")
 COUNTER_GRANTS = ("write_consent", "grant_counter_write")  # счетчик не выбран: без них его не создать
-GRANTS = (*COUNTER_GRANTS, "grant_webmaster", "grant_counter_reading")  # разрешения, которых ждет настройка сайта
+# разрешения, которых ждет настройка сайта
+GRANTS = (*COUNTER_GRANTS, "grant_webmaster", "grant_counter_reading", "grant_counter_goals")
 # счетчик работает, а сайт в Вебмастере сам не подтвердится: разбирает сотрудник
 STAFF_TAG = ("webmaster_limit", "webmaster_other_code", "grant_webmaster", "write_consent")
 # почему шаг за сотрудником, словами страницы (`staffCode` в access_page): причина настройки -> вид

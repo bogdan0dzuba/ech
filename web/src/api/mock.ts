@@ -1951,7 +1951,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       min_age_days: 14, fresh_days: 7, reopen_margin: 10, state: on ? (closed ? "closed" : "open") : null, reason: null,
       sample: on ? sample : null, in_search: on ? in_search : null, no_data: on ? 0 : null, share: on ? share : null,
       evaluated_at: on ? new Date().toISOString() : null, closed_since: on && closed ? new Date().toISOString() : null, publishing_paused: false,
-      pause_reason: "Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли из-за паузы, не пропадают: они переносятся на следующий месяц.",
+      pause_reason: "Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли из-за паузы, не пропадают: они переносятся на следующий месяц.", silent: false,
     };
   };
   const demoGoogle: Record<string, GoogleCheck["last"]> = {};

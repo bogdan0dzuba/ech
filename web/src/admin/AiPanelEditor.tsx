@@ -29,16 +29,16 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
     return () => { active = false; };
   }, [api, clientId, round]);
 
-  async function act(work: () => Promise<AiPanelAdmin>, done?: string) {
+  const clear = () => { setEdit(null); setFresh(null); setNames(null); };
+  /** `saved` убирает только сохраненную правку: набранное рядом остается. */
+  async function act(work: () => Promise<AiPanelAdmin>, done?: string, saved: () => void = clear) {
     setBusy(true);
     setError(null);
     try {
       const next = await work();
       if (!alive.current) return;
       setPanel(next);
-      setEdit(null);
-      setFresh(null);
-      setNames(null);
+      saved();
       if (done) toast(done);
       onChanged();
     } catch (e) {
@@ -80,17 +80,17 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
           <span className="hint" id={`names-h-${clientId}`}>Каждое название с новой строки. По ним видно, назвала ли нейросеть компанию.</span>
           {names !== null && names !== shown.brands.join("\n") && (
             <div className="row"><button type="button" className="btn sm" disabled={busy}
-              onClick={() => void act(() => api.setAiPanelBrands(clientId, names.split("\n").map((x) => x.trim()).filter(Boolean), draft), "Названия сохранены")}>Сохранить названия</button></div>
+              onClick={() => void act(() => api.setAiPanelBrands(clientId, names.split("\n").map((x) => x.trim()).filter(Boolean), draft), "Названия сохранены", () => setNames(null))}>Сохранить названия</button></div>
           )}
         </div>
       ) : <p className="small">Компанию называют: {shown.brands.join(", ") || "нет данных"}.</p>}
       <Questions panel={shown} editable={!!draft} busy={busy || fresh !== null} edit={edit} setEdit={setEdit}
-        onSave={(key, text) => void act(() => api.setAiPanelQuestion(clientId, key, text), "Вопрос сохранен")}
-        onRemove={(key) => void act(() => api.removeAiPanelQuestion(clientId, key), "Вопрос убран")} />
+        onSave={(key, text) => void act(() => api.setAiPanelQuestion(clientId, key, text), "Вопрос сохранен", () => setEdit(null))}
+        onRemove={(key) => void act(() => api.removeAiPanelQuestion(clientId, key), "Вопрос убран", () => {})} />
       {draft && (fresh === null
         ? <div className="row"><button type="button" className="btn sm" disabled={busy || edit !== null} onClick={() => setFresh({ text: "", kind: "general" })}>Добавить вопрос</button></div>
         : <AddQuestion value={fresh} busy={busy} onChange={setFresh} onCancel={() => { setFresh(null); setError(null); }}
-            onAdd={() => void act(() => api.addAiPanelQuestion(clientId, fresh.text.trim(), fresh.kind), "Вопрос добавлен")} />)}
+            onAdd={() => void act(() => api.addAiPanelQuestion(clientId, fresh.text.trim(), fresh.kind), "Вопрос добавлен", () => setFresh(null))} />)}
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
         {draft ? (

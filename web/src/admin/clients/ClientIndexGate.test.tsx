@@ -89,6 +89,24 @@ describe("«Страницы в поиске» (Issue #2128)", () => {
     expect(setIndexGate.mock.calls).toEqual([["7", { enabled: false, min_share: 50, min_pages: 10 }], ["7", { enabled: true, min_share: 50, min_pages: 10 }]]);
   });
 
+  it("паузу поставил прошлый запрос, ответ которого потерялся: экран показывает паузу, другой отказ виден", async () => {
+    const pauseClientPublishing = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockRejectedValue(new ApiRequestError("already_paused", 409));
+    const { onPaused } = await draw(gate(), { pauseClientPublishing });
+    press("Поставить выпуск на паузу");
+    await screen.findByRole("alert");
+    expect(onPaused).not.toHaveBeenCalled();
+    press("Поставить выпуск на паузу");
+    await screen.findByText("Выпуск уже на паузе.");
+    expect(onPaused).toHaveBeenCalledTimes(1);
+  });
+
+  it("тестовый или архивный проект: сказано, что расчета и сообщений нет", async () => {
+    const words = /Ночного расчета и сообщений по этому проекту нет/;
+    expect((await draw(gate({ silent: true }))).text()).toMatch(words);
+    cleanup();
+    expect((await draw(gate())).text()).not.toMatch(words);
+  });
+
   it("отправка формы выключенную проверку не включает", async () => {
     const off = gate({ enabled: false, state: null, closed_since: null });
     const { api } = await draw(off, { setIndexGate: vi.fn().mockResolvedValue(off) });

@@ -228,6 +228,25 @@ describe("вопросы клиента", () => {
     expect(r.queryByRole("textbox", { name: "Новый вопрос" })).toBeNull();
   });
 
+  it("сохраненное не стирает набранное рядом: названия и новый вопрос", async () => {
+    const good = { ...DRAFT, brands: ["Бета"], problems: [] };
+    const next = vi.fn().mockResolvedValue({ draft: good, approved: null });
+    open({ getAiPanel: next, addAiPanelQuestion: next, setAiPanelBrands: next });
+    const r = await unfold("Бета");
+    const names = async () => (await r.findByLabelText("Как называют компанию")) as HTMLTextAreaElement;
+    await userEvent.type(await names(), " плюс");
+    await userEvent.click(r.getByRole("button", { name: "Добавить вопрос" }));
+    await userEvent.type(r.getByRole("textbox", { name: "Новый вопрос" }), "Где купить диван?");
+    await userEvent.click(r.getByRole("button", { name: "Добавить" }));
+    await waitFor(() => expect(r.queryByRole("textbox", { name: "Новый вопрос" })).toBeNull());
+    expect((await names()).value).toBe("Бета плюс");
+    await userEvent.click(r.getByRole("button", { name: "Добавить вопрос" }));
+    await userEvent.type(r.getByRole("textbox", { name: "Новый вопрос" }), "Как выбрать?");
+    await userEvent.click(r.getByRole("button", { name: "Сохранить названия" }));
+    await waitFor(() => expect(r.queryByRole("button", { name: "Сохранить названия" })).toBeNull());
+    expect((r.getByRole("textbox", { name: "Новый вопрос" }) as HTMLTextAreaElement).value).toBe("Как выбрать?");
+  });
+
   it("вопрос о нише можно убрать, только когда их больше 15; в утвержденном списке добавить нельзя", async () => {
     const list = (n: number): AiPanelDraft => ({ ...DRAFT, brands: ["Бета"], problems: [], questions: Array.from({ length: n }, (_, i) => ({ key: `g${i}`, kind: "general" as const, text: `Вопрос о выборе номер ${i}` })) });
     for (const [n, can] of [[15, 0], [16, 16]] as const) {

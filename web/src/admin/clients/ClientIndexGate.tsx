@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useApi } from "../../api/context";
-import type { IndexGate } from "../../api/types";
+import { ApiRequestError, type IndexGate } from "../../api/types";
 import { Badge, fmtDate, plural, useAsync } from "../../ui/kit";
 import { aiKeyErrorText } from "../aiKeysModel";
 
@@ -84,7 +84,8 @@ export function ClientIndexGate({ id, onPaused, onClose }: { id: string; onPause
   }
 
   const pause = () => void act(async () => {
-    await api.pauseClientPublishing(id, g.pause_reason);
+    // прошлый ответ мог потеряться: «уже на паузе» это то, чего просили
+    await api.pauseClientPublishing(id, g.pause_reason).catch((e: unknown) => { if (!(e instanceof ApiRequestError && e.code === "already_paused")) throw e; });
     onPaused();
     return { ...g, publishing_paused: true };
   }, "Выпуск на паузе.");
@@ -92,6 +93,7 @@ export function ClientIndexGate({ id, onPaused, onClose }: { id: string; onPause
   return (
     <div className="stack">
       <Outcome g={g} />
+      {g.silent && <p className="small"><b>Ночного расчета и сообщений по этому проекту нет</b>: он тестовый, в архиве, скрыт или еще не выдан клиенту.</p>}
       {g.closed_since !== null && (g.publishing_paused
         ? <p className="small">Выпуск уже на паузе.</p>
         : <div className="stack">

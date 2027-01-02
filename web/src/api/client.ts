@@ -1306,7 +1306,7 @@ export function normalizeIndexGate(raw: unknown): IndexGate {
     min_age_days: need(r.min_age_days), fresh_days: need(r.fresh_days), reopen_margin: need(r.reopen_margin),
     state: r.state === "open" || r.state === "closed" || r.state === "insufficient" ? r.state : null,
     reason: strOrNull(r.reason), sample: finiteOrNull(r.sample), in_search: finiteOrNull(r.in_search), no_data: finiteOrNull(r.no_data), share: finiteOrNull(r.share),
-    evaluated_at: strOrNull(r.evaluated_at), closed_since: strOrNull(r.closed_since), publishing_paused: r.publishing_paused === true, pause_reason: str(r.pause_reason),
+    evaluated_at: strOrNull(r.evaluated_at), closed_since: strOrNull(r.closed_since), publishing_paused: r.publishing_paused === true, pause_reason: str(r.pause_reason), silent: r.silent === true,
   };
 }
 

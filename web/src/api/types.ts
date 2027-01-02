@@ -1294,6 +1294,8 @@ export interface IndexGate {
   closed_since: string | null;
   publishing_paused: boolean;
   pause_reason: string;
+  /** Тестовый, архивный, скрытый или не выданный проект: ночного расчета и сообщений команде нет. */
+  silent: boolean;
 }
 /** Список вопросов клиента к нейросетям в админке. */
 export interface AiPanelDraft {

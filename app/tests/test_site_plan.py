@@ -502,3 +502,28 @@ def test_new_kind_of_check_is_neither_new_nor_fixed_in_the_first_comparison():
     assert "geo_ai_bots" in new["checked"]
     out = site_plan_changes.compare(old, new)
     assert (out["status"], out["fixed"], out["new"]) == ("ok", [], [])
+
+
+@pytest.mark.parametrize("cid, over, title", [
+    ("robots", {"robots": {"status": "ok", "exists": True, "blocks_all": False, "blocks_yandex": True}},
+     "Сайт закрыт от поисковых роботов (robots.txt)"),
+    ("robots", {"robots": {"status": "ok", "exists": False}}, "Нет файла robots.txt"),
+    ("noindex", {"noindex": {"status": "ok", "noindex": True}, "robots": {"status": "ok", "exists": False}},
+     "Главная закрыта от индексации (noindex)"),
+])
+def test_site_wide_problem_is_named_and_seen_as_new_then_fixed(cid, over, title):
+    """Issues #2151, #2157: у находки про весь сайт нет адресов страниц, но сравнение прогонов ее видит, а название
+    в «Что исправить» говорит о беде, а не о норме."""
+    bad, good = plan_of(good_site(), probe(**over))[0], plan_of(good_site())[0]
+    assert item(bad, cid)["title"] == title
+    row = {"id": cid, "title": title, "address": None}
+    assert row in site_plan_changes.compare(good["baseline"], bad["baseline"])["new"]
+    assert row in site_plan_changes.compare(bad["baseline"], good["baseline"])["fixed"]
+    same = site_plan_changes.compare(bad["baseline"], bad["baseline"])
+    assert (same["fixed"], same["new"]) == ([], []) and same["counts"]["remaining"] >= 1
+
+
+def test_plan_built_by_the_previous_rules_is_not_compared():
+    """Прежний срез не помнил находок про весь сайт: без смены правил они у всех разом стали бы «новыми»."""
+    new = plan_of(good_site())[0]["baseline"]
+    assert site_plan_changes.compare({**new, "rules": 2}, new)["status"] == "no_data"

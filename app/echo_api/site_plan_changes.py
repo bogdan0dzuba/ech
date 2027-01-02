@@ -14,7 +14,7 @@
 """
 MAX_ADDRS = 300  # адресов одного вида проверки в срезе
 MAX_KEYS = 3000  # всего ключей в срезе; больше: срез помечен capped, сравнение «нет данных»
-RULES = 2  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
+RULES = 3  # номер правил проверки: поднять, когда та же страница стала оцениваться иначе. Срезы разных правил не сравниваются
 MAX_SHOWN = 50  # строк «исправлено» и «новое» в ответе (остальные считаются числом)
 
 
@@ -25,7 +25,7 @@ def snapshot(items, coverage, checked_at, site_url, known=(), read=()):
     known, read = sorted({str(a) for a in known}), sorted({str(a) for a in read})
     out, total, capped = {}, len(known) + len(read), False
     for item in items:
-        keys = [k for k in item.get("_keys") or []]
+        keys = list(item.get("_keys") or [""])  # у находки про весь сайт адресов нет: один пустой ключ, иначе ее не сравнить
         if len(keys) > MAX_ADDRS:
             keys, capped = keys[:MAX_ADDRS], True
         total += len(keys)

@@ -800,4 +800,5 @@ jobs:
       - name: Передать итог сторожу сервера
         env:
           RESULT: ${{ needs.live-checks.result == 'success' && 'ok' || 'red' }}
-        run: ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl live-checks $RESULT $GITHUB_RUN_ID"
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl live-checks $RESULT $GITHUB_RUN_ID $SHA"

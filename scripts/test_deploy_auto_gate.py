@@ -1445,7 +1445,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(part, j["if"])
         send = j["steps"][-1]
         self.assertEqual(send["env"]["RESULT"], "${{ needs.live-checks.result == 'success' && 'ok' || 'red' }}")
-        self.assertIn("echo-ctl live-checks $RESULT $GITHUB_RUN_ID", send["run"])
+        self.assertEqual(send["env"]["SHA"], "${{ needs.verify.outputs.sha }}")
+        self.assertIn("echo-ctl live-checks $RESULT $GITHUB_RUN_ID $SHA", send["run"])
 
     def test_restart_after_rollback_is_marked(self):
         """Настоящий скрипт шага «Состояние до выката»: откаченный релиз доходит до ворот и до шага отметки."""

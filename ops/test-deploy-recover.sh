@@ -303,5 +303,6 @@ three; echo 'switch rollback' > "$T/drop-after"; rec manual-rollback "$A"; [[ $r
 # 37. сайт после отката не отвечает версией релиза: красный
 three; echo "$A" > "$T/health-bad"; rec manual-rollback "$A"; [[ $rc == 1 ]] && grep -q 'сайт не отвечает' "$T/out" || fail "37: rc=$rc"
 three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; echo "$A" > "$T/health-bad"; rec manual-rollback "$A"; [[ $rc == 1 ]] && grep -q 'сайт не отвечает версией.*Публикатор выключен' "$T/out" || { cat "$T/out"; fail "37: публикатор rc=$rc"; }
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; rm "$T/unit"; rec manual-rollback "$A"; [[ $rc == 1 ]] && grep -q 'API не отвечает версией.*Публикатор выключен' "$T/out" || { cat "$T/out"; fail "37: API и публикатор rc=$rc"; }
 
 echo "deploy-recover: все проверки прошли"

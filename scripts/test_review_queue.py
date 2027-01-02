@@ -440,6 +440,13 @@ class Queue(OwnCache):
         w.checks = (CONTENT_CHECK,)
         self.assertIn("backend", w.items()[1].waits)
 
+    def test_accepted_articles_repo_pr_waits_for_its_author(self):
+        for repo, text in ((CONTENT, "сливает автор"), (REPO, "узнать у автора")):
+            with self.subTest(repo):
+                w = World().add(1, [verdict(2, "документы", ONE), verdict(3, "сломай", TWO)], auto_merge=None)
+                w.repo, w.checks = repo, (CONTENT_CHECK,) if repo == CONTENT else Q.REQUIRED
+                self.assertIn(text, w.items()[1].waits)
+
     def test_articles_queue_reviews_its_own_branches(self):
         for ref, repo, ours in (("gen/a/2027-01-02-1", CONTENT, False), ("topics/a/2027-01-02", CONTENT, False),
                                 ("improve/a/2027-01-02", CONTENT, False), ("seeds/a/2027-01-02", CONTENT, False),
@@ -449,7 +456,7 @@ class Queue(OwnCache):
                 w = World().add(1, head={"sha": HEAD, "ref": ref})
                 w.repo, w.checks = repo, (CONTENT_CHECK,) if repo == CONTENT else Q.REQUIRED
                 text = Q.render(list(w.items().values()), NOW)
-                self.assertEqual("#1 очередь статей" in text, not ours)
+                self.assertEqual("#1 ветка очереди статей" in text, not ours)
                 self.assertEqual(bool(w.take("документы", ONE)), ours)
                 self.assertEqual(w.posts, [1] if ours else [])
 

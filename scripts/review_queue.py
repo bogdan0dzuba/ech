@@ -190,7 +190,7 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
         item.author = "черновик"
         return item
     if api.repo == CONTENT_REPO and CONTENT_BRANCH.match(pr["head"]["ref"]):
-        item.waits = "очередь статей: проверит и сольет ее следующий запуск"
+        item.waits = "ветка очереди статей, ее ведет сама очередь (CONTENT-QUEUE-RUN)"
         return item
     files, commits, comments = (api.pages(base + path % number) for path in
                                 ("/pulls/%d/files", "/pulls/%d/commits", "/issues/%d/comments"))
@@ -223,6 +223,9 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
         elif not item.need and (res := calc.evaluate()).state != "success":
             item.waits = "роли есть, ворота не зеленые: " + res.title
         elif not item.need and not pr.get("auto_merge"):  # снял GitHub или PR держат намеренно: отсюда не видно
+            if api.repo == CONTENT_REPO:  # автослияния в нем нет
+                item.waits = "принят и готов: сливает автор, автослияния в ech-content нет"
+                return item
             who = ("PR с миграцией, автослияние включает координатор" if any(p.startswith("app/migrations/") for p in calc.paths)
                    else "узнать у автора, держит ли он PR")
             item.waits = "принят и готов, но автослияние выключено: %s; самим не сливать" % who

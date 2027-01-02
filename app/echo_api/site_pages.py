@@ -675,7 +675,7 @@ def report(db: Session, client_id, period: str = "28", window: tuple | None = No
     if fp is None:
         body.update(leads="not_chosen", leads_text=sh.LEADS_NOT_CHOSEN)
     elif not leads_ok:
-        body.update(leads="no_data", leads_text=sh.LEADS_NO_DATA)
+        body.update(leads="no_data", leads_text=sh.leads_no_data(site))
     else:
         body["leads"] = "ok"
 

@@ -3174,12 +3174,12 @@ GA4: текущий день;
 - **POST /api/repo-access/consent; PUT /api/repo-access/auto-merge**
   Что делает: только владелец (403 в режиме «поддержка»), ответ как у GET, `no-store` (docs/SITE-REPO.md, разделы 4а и 9а): POST `/consent` `{consent: true, consent_version}` подтверждает обновленный текст согласия без нового токена (журнал `repo.consent`), 422 `consent_required`, 409 `consent_outdated`, 409 `not_connected`;
   PUT `/auto-merge` `{enabled, consent_version?}`: включение только с версией текста согласия на автослияние из сборки кабинета (`AUTO_MERGE_VERSION`), иначе 409 `consent_outdated`, при полной остановке обслуживания 409 `service_hold`;
+  выключение `{enabled: false}` всегда;
+  409 `not_connected`;
+  журнал `repo.auto_merge`;
   Повторного входа нет;
   о включении и о каждом новом доступе (ключ, приложение GitHub, ссылка клиента) владельцы проекта получают письмо, команда сообщение в чат оповещений, не больше 5 событий одного вида за сутки на проект ([решение 2109](decisions/2109.md), `repo_notice.py`);
   сайт ведет сотрудник: вошедший клиент получает свое письмо ([решение 2224](decisions/2224.md))
-  выключение `{enabled: false}` всегда;
-  409 `not_connected`;
-  журнал `repo.auto_merge`
   PR: #755
 - **GET, DELETE /api/connections/telegram, POST /api/connections/telegram/code, /confirm, /check, PUT /api/connections/telegram/autopost**
   Что делает: Telegram-канал клиента для анонсов статей через общего бота Echo AI (решение 1268, docs/TELEGRAM.md, «Канал клиента»).

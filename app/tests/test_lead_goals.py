@@ -573,7 +573,8 @@ def test_unreadable_goal_list_keeps_visits_and_the_set_taken_before(db, gw, web,
     assert collect(gw, world, cid) == "ok"
     assert [c[1] for c in world.calls].count("/management/v1/counter/555/goals") == 1  # второй раз не спрашиваем
     assert row(db, cid).data["visits"] == 310 and taken(site_of(db, cid)) == (lead_goals.AUTO, [20])
-    assert lead_of(db, cid)["value"] is None and lead_of(db, cid)["text"] == sh.LEADS_NO_DATA
+    # цели выбрал сервер: выбрать их заново не просим, иначе выбор станет ручным и сервер целей больше не возьмет
+    assert lead_of(db, cid)["value"] is None and lead_of(db, cid)["text"] == sh.LEADS_NO_DATA_AUTO
     world.fail.clear()
     assert collect(gw, world, cid) == "ok" and lead_of(db, cid)["value"] == 20
 

@@ -27,6 +27,9 @@ NETWORKS = ("tg", "vk")  # сети, куда сервер отправляет 
 AHEAD = 10  # писать на столько дней вперед: раньше незачем, статья еще может измениться
 SOON = 3  # ближайшая статья без поста выходит не позже: пора писать всю пачку сразу, а не по одному посту в день
 
+# просим короче предела: своя подпись клиента (до 200 знаков) ложится под пост, а длиннее 1024 знаков он уже не фото
+ASK = {"tg": 800}
+
 POSTS_MARK = "# post_formats="  # как app/echo_api/generation_input.FORMATS_MARK (тест сверяет)
 WEIGHTS = {"more": 3.0, "less": 0.5}  # без пометки 1
 RECENT = 15  # постов сети, по которым считается очередь форматов: новый вывод должен сказаться сразу, а не через полгода
@@ -104,7 +107,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
             out.append({"article": f"{month}/{art.path.name}", "file": f"{month}/channels/{art.path.stem}.{net}.md",
                         "date": day.isoformat(), "channel": net, "format": order[0], "what": ca.POST_FORMATS[order[0]],
                         "sells": net in sells,  # рассказать об услуге компании, без призыва
-                        "length": [ca.CHANNEL_MIN, ca.CHANNEL_LIMITS[net]],
+                        "length": [ca.CHANNEL_MIN, ASK.get(net, ca.CHANNEL_LIMITS[net])],
                         "spare": order[1:]})
     return out
 

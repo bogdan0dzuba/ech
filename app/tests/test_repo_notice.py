@@ -14,9 +14,10 @@ from test_repo_routes import TOKEN, URL, H, connect, owner_with_site, remote, un
 
 from echo_api import alerts, mail, repo_access, repo_notice
 from echo_api.database import session_factory
-from echo_api.models import AppUser, AuditLog, Client, Membership, now
+from echo_api.models import AppUser, AuditLog, Client, Membership, Site, now
 
 MERGE = URL + "/auto-merge"
+SEAT = "shop@acme.example"
 
 
 @pytest.fixture
@@ -178,7 +179,7 @@ def test_failed_lookup_keeps_the_access(web, db, remote, team, mails, monkeypatc
 
     def fail(*a):
         raise OperationalError("x", {}, Exception())
-    monkeypatch.setattr(repo_notice, "_owners", fail)
+    monkeypatch.setattr(repo_notice, "_emails", fail)
     r = connect(web)
     assert r.status_code == 200 and r.json()["repo"] == REPO and mails == team == []
 
@@ -209,3 +210,78 @@ def test_client_link_tells_the_owner_and_still_studies(web, owner, phone, fake, 
                        json={"token": token, "installation_id": INSTALL, "repository_id": REPO_ID})
         assert r.status_code == 200, r.text
     assert len(mails) == len(team) == 1 and REPO in mails[0][2] and study.runs == 1
+
+
+def seated(web, db, client_id=None, **over):
+    """Сайт ведет сотрудник (вошедший владелец), а клиент вошел в его кабинет."""
+    client_id = client_id or db.scalar(select(Site.client_id))
+    db.execute(update(AppUser).values(platform_role="admin"))
+    web.headers["X-Echo-Project"] = str(client_id)
+    user = AppUser(**{"email": SEAT, "email_verified_at": now(), "display_name": "Клиент", **over})
+    db.add(user)
+    db.flush()
+    db.add(Membership(user_id=user.id, client_id=client_id, role="member"))
+    db.commit()
+    return user
+
+
+def test_client_of_a_led_site_gets_his_own_letter(web, db, remote, team, mails):  # noqa: F811
+    """Отключить доступ такой клиент не может: письмо говорит, что подключили и кому написать (#2123)."""
+    owner_with_site(web)
+    mails.address()
+    seated(web, db)
+    assert connect(web).status_code == 200
+    [(to, _, led), (client, subject, words)] = mails
+    assert (to, client) == ("owner@acme.example", SEAT) and "отключите репозиторий" in led
+    assert subject == "К вашему сайту подключен репозиторий: acme.example" and REPO in words and TOKEN not in words
+    assert "добавляет в него готовые статьи" in words and "ответьте на это письмо" in words
+    assert "отключите" not in words and "«Подключения»" not in words
+    turn(web, False)
+    turn(web, True)
+    assert [m[0] for m in mails[2:]] == ["owner@acme.example", SEAT]
+    _, subject, words = mails[3]
+    assert subject == "Статьи будут выходить на сайт сами: acme.example" and REPO in words
+    assert "ответьте на это письмо" in words and "Выключить" not in words
+    turn(web, False)
+    unlimit(db)
+    connect(web)  # выключенное новый ключ не включает
+    assert mails[5][0] == SEAT and "через него статьи выходят" in mails[5][2] and "добавляет" not in mails[5][2]
+    assert len(team) == 3  # команде по одному сообщению о событии, как раньше
+
+
+@pytest.mark.parametrize("case", ["unproven", "disabled", "client_owns", "colleague", "other_site"])
+def test_who_does_not_get_the_letter_of_the_client(web, db, remote, team, mails, case):  # noqa: F811
+    owner_with_site(web)
+    mails.address()
+    user = seated(web, db, **{"unproven": {"email_verified_at": None}, "disabled": {"disabled_at": now()},
+                         "colleague": {"platform_role": "admin"}}.get(case, {}))
+    if case == "client_owns":  # кабинет самого клиента: участник в нем только читает
+        db.execute(update(AppUser).values(platform_role="client"))
+    if case == "other_site":
+        other = Client(name="Чужой", slug="other")
+        db.add(other)
+        db.flush()
+        db.execute(update(Membership).where(Membership.user_id == user.id).values(client_id=other.id))
+    db.commit()
+    assert connect(web).status_code == 200
+    assert [m[0] for m in mails] == ["owner@acme.example"] and len(team) == 1
+
+
+def test_day_limit_is_the_same_for_the_client(web, db, remote, team, mails):  # noqa: F811
+    owner_with_site(web)
+    mails.address()
+    seated(web, db)
+    for _ in range(repo_notice.DAY_LIMIT + 2):
+        unlimit(db)
+        assert connect(web).status_code == 200
+    got = [words for to, _, words in mails if to == SEAT]
+    assert len(got) == repo_notice.DAY_LIMIT == len(mails) / 2
+    assert [repo_notice.SEAT_LAST in w for w in got] == [False] * (repo_notice.DAY_LIMIT - 1) + [True]
+    assert "проверяйте" not in got[-1]
+
+
+def test_client_who_gave_access_by_the_link_gets_the_letter(web, owner, phone, fake, study, db, team, mails):  # noqa: F811
+    mails.address()
+    seated(web, db, owner["X-Echo-Project"])
+    assert link_back(phone, go(phone, issue(web, owner, LINK_SITE)))
+    assert [m[0] for m in mails] == ["owner@acme.example", SEAT] and "по его ссылке" in mails[1][2]

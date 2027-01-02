@@ -13,7 +13,7 @@ from test_publishing_blog import blog_client, new_article, run
 from echo_api import blog, dzen_setup, service_topics
 from echo_api.articles_routes import _to_dzen
 from echo_api.models import Article, ArticleVariant, AuditLog, ChannelAutopost, Client, Site, StrategyTopicSet
-from echo_api.publishing import channel_marks, crosspost, page_call
+from echo_api.publishing import channel_marks, crosspost, page_call, post_calls
 from echo_api.publishing.base import Outgoing
 from echo_api.publishing.channels import WordPressChannel
 
@@ -123,6 +123,18 @@ def test_post_written_by_the_author_still_goes(db, kind):
     assert [m["channel"] for m in channel_marks.of(db, w.cid, [aid], set(), T0)[aid]] == ["site", "tg"]
     w.run(times=3)
     assert w.tg_platform.calls == 1 and w.tg_row(aid).status == "published"
+
+
+@pytest.mark.parametrize("kind", ["service", "segment"])
+@pytest.mark.parametrize("texts,tg,dzen", [((), 1, 1), ((variant("tg", "Пост автора {{article_url}}"),), 2, 1)])
+def test_offer_takes_no_number_before_it_has_a_post(db, kind, texts, tg, dzen):
+    """Номер в карточке говорит, какой по счету пост выйдет: страницу без поста и без ленты перед ним не считаем."""
+    w = World(db)
+    w.allow()
+    offer(db, w.cid, kind, variants=texts, publish_after=T0 + timedelta(days=1))
+    mine = article(db, w.cid, slug="kak-zamerit", title="Как замерить кухню: пять шагов",
+                   publish_after=T0 + timedelta(days=2))
+    assert [post_calls.number(db, w.cid, mine, ch) for ch in ("tg", "dzen")] == [tg, dzen]
 
 
 @pytest.mark.parametrize("via", ["blog", "plugin"])

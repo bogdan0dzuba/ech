@@ -429,15 +429,15 @@ def missing(db: Session, client_id, site: Site) -> set[str]:
 
 def opened(db: Session, client_id, site: Site) -> tuple[datetime, bool | None] | None:
     """Последний проход по нынешнему адресу сайта: когда и открылся ли нам сайт. None вместо ответа: не поняли (отказ
-    403, защита от роботов, не хватило времени)."""
+    403, защита от роботов, не хватило времени, главная с прежней бедой в этот раз не ответила)."""
     row = db.get(PageCheck, client_id)
     if row is None or row.subject != host_of(site.url):
         return None
-    home = (row.subject, "/")
-    if row.trouble == "unreachable" or any(
-            r["code"] in ("blocked", "not_found") and url_key(r["url"]) == home for r in row.bad):
+    home = next((r for r in row.bad if url_key(r["url"]) == (row.subject, "/")), None)
+    if row.trouble == "unreachable" or home and home["code"] in ("blocked", "not_found"):
         return row.run_at, False
-    return row.run_at, True if row.checked else None
+    silent = home and home["at"] != home["known"]  # код у главной прежний, но в этот раз она не ответила (remember)
+    return row.run_at, True if row.checked and not silent else None
 
 
 def dead_links(db: Session, client_id, site: Site) -> list[dict]:

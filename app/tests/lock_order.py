@@ -7,6 +7,8 @@
 
 Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
 внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск).
+Вторую правку одной строки в той же транзакции база проверяет по всем ее ссылкам, подсказка только по измененным
+(пропуск: так чтение банка берет клиента операции, Issue #2134).
 Порядок, который сложил сам тест, вызвав подряд две функции сервера в одной транзакции, не считается: на сервере такой
 транзакции нет. Если ее собирает обработчик, порядок виден в тесте этого обработчика.
 Замок из прошлого вызова того же теста при этом считается общим и может снять пару (пропуск).
@@ -61,8 +63,11 @@ def statement_locks(sql, params, parents, place):
     def referenced(child, columns, touched=set.issubset):
         # проверка внешнего ключа берет строку родителя FOR KEY SHARE; пустая ссылка ничего не проверяет
         given = params if isinstance(params, dict) else {}
+        # несколько строк одной вставкой: параметры названы client_id__0, client_id__1
+        tails = {m[1] for name in given if (m := re.fullmatch(r"\w+?(__\d+)", name))} or {""}
         return [(p, KEY_SHARE) for cols, p in parents.get(child, ())
-                if p != child and touched(set(cols), columns) and all(given.get(c, "") is not None for c in cols)]
+                if p != child and touched(set(cols), columns)
+                and any(all(given.get(c + n, given.get(c, "")) is not None for c in cols) for n in tails)]
 
     if m := re.match(r'UPDATE ([\w".]+) SET (.*?)(?: WHERE|$)', sql):
         changed = set(re.findall(r"(\w+)\s*=", m[2]))

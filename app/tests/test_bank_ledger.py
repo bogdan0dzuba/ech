@@ -9,6 +9,8 @@ from notify_support import make_user
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
+from test_client_payments import add
+from test_person_locks import meet, staff_site
 
 from echo_api import bank_api, bank_income
 from echo_api.database import session_factory
@@ -1342,6 +1344,42 @@ def test_moved_time_is_matched_by_the_sender_account(db, bank):
     bank.ops[RS] = [{**ops[i], "operationId": f"new{i}", "operationDate": day(0, "00:30:00")} for i in (1, 0)]
     go(db, bank)
     assert whose(db) == {"new0": a, "new1": b}
+
+
+@pytest.mark.parametrize("act", ["payment", "assign", "undo"])
+def test_reading_the_bank_and_the_payment_of_the_same_client(web, db, bank, monkeypatch, act):
+    """Ночная операция клиента переехала в новый месяц: чтение банка меняет ее дважды, и база сама берет строку клиента.
+    В ту же секунду по этому клиенту вводят, привязывают или отменяют оплату: клиент, потом операция (Issue #2134).
+    Привязку поступления с чтением банка разводит замок статей (`categories.lock`)."""
+    choose(db, RS[-4:])
+    db.execute(update(AppUser).values(platform_role="client"))  # суперадмин один
+    db.commit()
+    cid, _ = staff_site(web, db, monkeypatch)
+    month = date.fromisoformat(day()[:10]).replace(day=1)
+    night = {"operationDate": f"{month - timedelta(days=1)}T23:40:00+03:00"}
+    bank.ops[RS] = [came("n0", **night), came("other", "7")]
+    go(db, bank)
+    ids = {t.bank_ref: str(t.id) for t in live(db)}
+    db.execute(update(FinTransaction).where(FinTransaction.bank_ref == "n0").values(client_id=cid))
+    db.commit()
+    if act == "undo":
+        paid = add(web, cid, fin_transaction_id=ids["n0"]).json()["id"]
+    bank.ops[RS] = [came("new", operationDate=f"{month}T00:20:00+03:00"), came("other", "7")]
+    db.execute(update(FinAccount).values(bank_read_from=bank_sync.LEDGER_FROM))  # граница месяца попадает в окно чтения
+    db.execute(text("UPDATE bank_feed SET ledger_at = NULL"))
+    db.commit()
+    period = {"client_id": str(cid), "period_from": "2026-01-01", "period_to": "2026-01-31"}
+    press = {
+        "payment": lambda: add(web, cid, fin_transaction_id=ids["n0"]),
+        "assign": lambda: web.post(f"/api/admin/finance/receipts/{ids['other']}/assign", json=period, headers=H),
+        "undo": lambda: web.post(f"/api/admin/finance/receipts/{ids['n0']}/undo", json={"payment_id": paid}, headers=H),
+    }[act]
+    pressed, _ = meet(db, press, r"FROM finance.fin_transaction .*FOR UPDATE$",
+                      lambda: bank_sync.run(session_factory(), bank))
+    db.expire_all()
+    assert pressed.status_code == 200, pressed.text
+    assert account(db).bank_error is None
+    assert whose(db) == {"new": None if act == "undo" else cid, "other": cid if act == "assign" else None}
 
 
 @pytest.mark.parametrize("left", [2, 1])

@@ -8,6 +8,7 @@ name: Контроль резервных копий
 # Копии не создает и не удаляет, ключи S3 и age не читает.
 # Здесь же проверяется сторож сервера (Issue #2048): ходит ли он и доходят ли его сообщения до Telegram. Это второй канал:
 # сам о своем молчании сторож не скажет.
+# И запас на рост (Issue #2050): достигнут порог базы, картинок или соединений, заводится отдельная задача, запуск не краснеет.
 on:
   schedule:
     - cron: '17 5 * * *'   # 05:17 UTC; копии идут каждые 3 часа (02:30, 05:30 ... UTC, + до 15 минут)
@@ -85,6 +86,18 @@ jobs:
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
           fi
+      - name: Задача о пороге роста
+        # Issue 2050: запас кончается, но ничего не сломано: одна задача на все пороги, запуск не краснеет
+        run: |
+          set -uo pipefail
+          over=$(grep '^ПОРОГ: ' "$RUNNER_TEMP/verdict.txt" || true)
+          [ -n "$over" ] || exit 0
+          echo "::warning::достигнут порог роста сервера: $(printf '%s' "$over" | tr '\n' ';')"
+          title='Запас сервера: достигнут порог роста (автопроверка)'
+          num=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          [ -z "$num" ] || { echo "задача уже открыта: #$num"; exit 0; }
+          body=$(printf '```\n%s\n```\n\nЧто делать у каждого порога: docs/BACKUP.md, «Запас сервера». Запуск: %s\nRefs #2050.\n' "$over" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
       - name: Итог проверки
         env:
           CODE: ${{ steps.check.outputs.code }}

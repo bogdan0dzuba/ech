@@ -333,7 +333,7 @@ def undo(transaction_id: str, body: UndoIn, admin: Admin = Depends(require_super
     if seen is None:
         raise HTTPException(409, "receipt_not_linked")
     cid = seen.client_id
-    db.execute(select(Client.id).where(Client.id == cid).with_for_update())
+    db.execute(select(Client.id).where(Client.id == cid).with_for_update(key_share=True))
     tx = db.scalar(select(FinTransaction).where(FinTransaction.id == tid).with_for_update()
                    .execution_options(populate_existing=True))
     payment = db.scalar(linked.with_for_update().execution_options(populate_existing=True))

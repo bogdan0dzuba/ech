@@ -107,8 +107,10 @@ def _line(raw: str | None, limit: int, error: str) -> str:
 
 
 def _client(db: Session, client_id: str, lock: bool = False) -> Client:
+    """lock: действия с деньгами одного клиента идут по очереди. key_share: чтение банка держит операции и ссылается на
+    клиента (`bank_sync._imports`), а оплата после клиента ждет операцию: с FOR UPDATE они встречались (Issue #2134)."""
     query = select(Client).where(Client.id == _uuid(client_id)).execution_options(populate_existing=True)
-    client = db.scalar(query.with_for_update() if lock else query)
+    client = db.scalar(query.with_for_update(key_share=True) if lock else query)
     if client is None:
         raise HTTPException(404, "not_found")
     return client

@@ -1423,6 +1423,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.jobs["rollback"]["name"], g.ROLLBACK_JOB)
         self.assertEqual(step(self.jobs, "deploy", lambda s: s.get("id") == "switch")["name"], g.SWITCH_STEP)
 
+    def test_rollback_goes_to_previous_or_chosen_release(self):
+        """Issue 2049: ref = main это предыдущий релиз, полный SHA это выбранный; значение идет через окружение, не в текст шага."""
+        st = step(self.jobs, "rollback", lambda s: "deploy-recover.sh" in s.get("run", ""))
+        self.assertEqual(st["env"], {"TARGET": "${{ inputs.ref }}"})
+        self.assertNotIn("inputs.", st["run"])
+        for target, want in (("main", "manual-rollback"), ("", "manual-rollback"), (A, "manual-rollback " + A), ("$(id) x", "manual-rollback $(id) x")):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "ops").mkdir()
+                Path(d, "ops/deploy-recover.sh").write_text('#!/bin/sh\necho "$@" > args\n[ $# -le 2 ] || exit 9\nexit 4\n')
+                Path(d, "ssh").write_text("#!/bin/sh\necho current=x\n")
+                for f in ("ops/deploy-recover.sh", "ssh"):
+                    Path(d, f).chmod(0o755)
+                r = subprocess.run(["bash", "-e", "-c", re.sub(r"\$\{\{.*?\}\}", "1", st["run"])], cwd=d, env={"PATH": d + ":" + os.environ["PATH"], "TARGET": target, "SSH_OPTS": ""})
+                self.assertEqual((r.returncode, Path(d, "args").read_text().strip()), (4, want))
+
+    def test_live_checks_result_reaches_the_team(self):
+        """Issue 2048, п. 3: и красный, и зеленый итог уходит сторожу; пропущенные и отмененные проверки итогом не считаются."""
+        j = self.jobs["live-checks-result"]
+        for part in ("!cancelled()", "needs.live-checks.result != 'skipped'", "needs.live-checks.result != 'cancelled'", "needs.deploy.result == 'success'"):
+            self.assertIn(part, j["if"])
+        send = j["steps"][-1]
+        self.assertEqual(send["env"]["RESULT"], "${{ needs.live-checks.result == 'success' && 'ok' || 'red' }}")
+        self.assertIn("echo-ctl live-checks $RESULT $GITHUB_RUN_ID", send["run"])
+
     def test_restart_after_rollback_is_marked(self):
         """Настоящий скрипт шага «Состояние до выката»: откаченный релиз доходит до ворот и до шага отметки."""
         mark = step(self.jobs, "deploy", lambda s: s.get("name") == g.RESTART_STEP)

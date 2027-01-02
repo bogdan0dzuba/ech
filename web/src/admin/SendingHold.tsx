@@ -5,7 +5,7 @@ import type { PublisherGuard } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtDateTime } from "./aiKeysModel";
-import { CHANGED, confirmText, formError, GUIDE_URL, holdErrorText, holdLead, IMPORTS, isGap, NOTE_MAX, NOT_READY, reasonText } from "./holdModel";
+import { CHANGED, confirmText, formError, GUIDE_URL, holdErrorText, holdFailText, holdLead, IMPORTS, isGap, NOTE_MAX, NOT_READY, reasonText } from "./holdModel";
 import { HoldAgain } from "./HoldAgain";
 import { ActionError } from "./Totp";
 
@@ -29,6 +29,7 @@ export default function SendingHold({ version, onChanged }: { version: number; o
   const [confirmed, setConfirmed] = useState(false);
   const [withoutExt, setWithoutExt] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [holding, setHolding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const shown = useRef<PublisherGuard | null>(null);
@@ -63,17 +64,18 @@ export default function SendingHold({ version, onChanged }: { version: number; o
       const was = shown.current;
       show(next);
       if (was?.held && !next.held) gone("Запрет уже снят");
+      if (was && !was.held && next.held) onChanged(); // включился, пока экран открыт: итоги ниже уже не те
     } catch (e) {
       if (alive.current && turn === last.current) setFailed(holdErrorText(e));
     } finally {
       if (alive.current && turn === last.current) setReading(false);
     }
-  }, [api, alive, show, gone]);
+  }, [api, alive, show, gone, onChanged]);
   useEffect(() => void read(), [read, version]);
 
   async function release(ev: FormEvent) {
     ev.preventDefault();
-    if (!guard || saving) return;
+    if (!guard || saving || holding) return;
     const wrong = formError(note, confirmed);
     setError(wrong);
     if (wrong) return;
@@ -105,7 +107,7 @@ export default function SendingHold({ version, onChanged }: { version: number; o
 
   /** Включить запрет, в том числе поверх действующего: сервер начнет его заново. */
   async function hold(windowFrom: string): Promise<string | null> {
-    setSaving(true);
+    setHolding(true);
     setReading(false);
     last.current += 1;
     try {
@@ -122,20 +124,21 @@ export default function SendingHold({ version, onChanged }: { version: number; o
       return null;
     } catch (e) {
       if (alive.current) void read(); // ответ мог потеряться уже после включения
-      return holdErrorText(e);
+      return holdFailText(e);
     } finally {
-      if (alive.current) setSaving(false);
+      if (alive.current) setHolding(false);
     }
   }
 
-  if (failed && !guard?.held) return <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read()}>Повторить</button></Banner>;
-  if (!guard) return null;
-  const again = <HoldAgain lead={holdLead(guard)} held={guard.held} busy={saving || reading} onHold={hold} />;
-  if (!guard.held) return <section className="card stack" aria-label="После восстановления базы">{again}</section>;
+  const unread = failed && !guard?.held && <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read()}>Повторить</button></Banner>;
+  if (!guard) return unread || null;
+  const again = <HoldAgain lead={holdLead(guard)} held={guard.hold_since !== null} busy={saving || holding || reading} onHold={hold} />;
+  // сбой чтения форму не убирает: набранное и отказ остаются на экране
+  if (!guard.held) return <>{unread}<section className="card stack" aria-label="После восстановления базы">{again}</section></>;
 
   const skipExt = guard.missing_imports.includes("ext") && guard.imports.ext === null;
   const missing = guard.missing_imports.filter((x) => !(x === "ext" && skipExt && withoutExt));
-  const busy = saving || reading;
+  const busy = saving || holding || reading;
   return (
     <section className="card stack" id="hold" aria-label="Отправка остановлена">
       <div className="panel-title">

@@ -262,10 +262,11 @@ describe("включение запрета человеком (Issue #2176)", (
 
   it("записи публикатора нет: включить можно и тут", async () => {
     draw(vi.fn().mockResolvedValue({ ...held, hold_since: null, hold_reason: "guard_missing" }), undefined, { holdPublisherGuard: vi.fn().mockResolvedValue(manual) });
-    await open("Включить запрет заново");
+    await open("Включить запрет");
+    expect(screen.queryByText(/прежняя не засчитается/)).toBeNull();
     when();
     await userEvent.click(screen.getByLabelText(HOLD_CONFIRM));
-    await open("Включить запрет заново");
+    await open("Включить запрет");
     expect(await button()).toBeTruthy();
   });
 
@@ -291,13 +292,35 @@ describe("включение запрета человеком (Issue #2176)", (
     expect(block()).toBeTruthy();
   });
 
-  it("ответ потерян, а запрет включился: блок виден после перечитывания", async () => {
-    draw(vi.fn().mockResolvedValueOnce(free).mockResolvedValue(manual), undefined, { holdPublisherGuard: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+  it("связи нет: форма и отказ остаются, сказано, что запрет мог включиться", async () => {
+    const lost = new ApiRequestError("network", 0);
+    draw(vi.fn().mockResolvedValueOnce(free).mockRejectedValue(lost), undefined, { holdPublisherGuard: vi.fn().mockRejectedValue(lost) });
+    await open("Включить запрет");
+    when();
+    await userEvent.click(screen.getByLabelText(HOLD_CONFIRM));
+    await open("Включить запрет");
+    expect(await screen.findByText(/Не удалось узнать, стоит ли отправка/)).toBeTruthy();
+    expect(screen.getByText(/Запрет мог включиться/)).toBeTruthy();
+    expect((screen.getByLabelText(HOLD_CONFIRM) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("включение идет: кнопка снятия закрыта и не говорит «Снимаем»", async () => {
+    draw(vi.fn().mockResolvedValue(held), undefined, { holdPublisherGuard: vi.fn(() => new Promise(() => {})) });
+    await open("Включить запрет заново");
+    when();
+    await userEvent.click(screen.getByLabelText(HOLD_CONFIRM));
+    await open("Включить запрет заново");
+    expect((await button()).disabled).toBe(true);
+  });
+
+  it("ответ потерян, а запрет включился: блок виден после перечитывания, итоги ниже обновлены", async () => {
+    const { onChanged } = draw(vi.fn().mockResolvedValueOnce(free).mockResolvedValue(manual), undefined, { holdPublisherGuard: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
     await open("Включить запрет");
     when();
     await userEvent.click(screen.getByLabelText(HOLD_CONFIRM));
     await open("Включить запрет");
     await waitFor(() => expect(block()).toBeTruthy());
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
   it("сервер просит код: ввод кода сам запрет не включает", async () => {

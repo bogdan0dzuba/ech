@@ -38,7 +38,8 @@ export const visibleLength = (note: string) => [...note].filter((ch) => !/[\s\p{
 export const NOTE_SHORT = `Запишите, что проверено: не меньше ${NOTE_MIN} знаков.`;
 /** Почему включить запрет надо человеку, даже если он уже действует. */
 export function holdLead(g: PublisherGuard): string {
-  if (!g.held) return "Базу восстановили из копии или сервер откатили к снимку? Включите запрет отправки, иначе посты могут выйти второй раз.";
+  // записи нет (guard_missing): запрета по времени еще не было, включается впервые
+  if (g.hold_since === null) return "Базу восстановили из копии или сервер откатили к снимку? Включите запрет отправки, иначе посты могут выйти второй раз.";
   if (isGap(g)) return "Сервер откатывали к снимку или базу восстанавливали из копии? Не снимайте запрет, а сначала включите его заново, иначе посты могут выйти второй раз.";
   if (g.hold_reason === "manual") return "Базу восстановили еще раз? Включите запрет заново.";
   return "Запрет включился сам. После восстановления базы его все равно включают вручную и называют время копии.";
@@ -61,6 +62,10 @@ export function windowStart(value: string, now: number): { iso: string; error?: 
 
 const NOT_CONFIRMED = "Поставьте отметку: без нее запрет не снимается.";
 export const CHANGED = "Пока страница была открыта, запрет включили заново. Проверьте причину и время, затем повторите.";
+
+/** Отказ включения. Нет ответа не значит «не включился». */
+export const holdFailText = (e: unknown): string =>
+  e instanceof ApiRequestError && e.status >= 400 && e.status < 500 ? holdErrorText(e) : `${holdErrorText(e)} Запрет мог включиться: сверьте время «Остановлена», прежде чем нажать еще раз.`;
 
 /** Чего не хватает в форме, или null. */
 export function formError(note: string, confirmed: boolean): string | null {

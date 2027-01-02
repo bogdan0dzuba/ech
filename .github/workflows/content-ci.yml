@@ -13,6 +13,8 @@ on:
       - 'app/echo_api/publishing/media.py'
       - 'app/echo_api/publishing/md_weight.py'
       - 'app/echo_api/publishing/promo.py'
+      - 'app/echo_api/publishing/repo_format.py'
+      - 'app/echo_api/publishing/mdrender.py'
       - 'app/echo_api/telegram_publisher.py'
       - '.github/workflows/content-ci.yml'
 

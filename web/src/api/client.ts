@@ -3039,7 +3039,10 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck), min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck),
+      articles: recs(r.gate.articles).filter((a) => httpUrl(a.url)).map((a) => ({ url: str(a.url), title: strOrNull(a.title), blog: a.blog === true, reason: str(a.reason) })),
+      place: (["site", "blog", "both"] as const).find((x) => x === (r.gate as { place?: unknown }).place) ?? null,
+      min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({

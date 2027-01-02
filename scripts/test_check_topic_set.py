@@ -214,6 +214,27 @@ class Check(unittest.TestCase):
         # набор сотрудника решает человек
         self.assertEqual(self.run_check(body(made_up, source="manual", sha=sha), brief=brief, manual=True)[0], [])
 
+    def test_former_topic_may_keep_asset_without_source(self):
+        """Прежний набор переиздается с теми же темами (Issue #2146): прощается только дословное совпадение query и asset."""
+        old = topic("кухонный уголок", asset="таблица размеров уголков")
+        made_up = topic("пуф", asset="Данные компании: «перетянули 90 диванов»; что чинили чаще")
+        former = [[topic("стул", asset="таблица размеров стульев")], [old, made_up]]
+
+        def check(t):
+            errors, notes, _ = cts.check(body(t), BRIEF, list(PAGES), former=former)
+            return [(n, f) for n, f, _ in errors], [text for _, f, text in notes if f == "asset"]
+
+        errors, notes = check({**old, "pages": [], "reason": "переиздание"})
+        self.assertEqual(errors, [])
+        self.assertIn("без источника ценности: 1,", notes[0])
+        for changed in ({**old, "query": "кухонный уголок угловой"}, {**old, "query": "Кухонный уголок"},
+                        {**old, "asset": "таблица размеров уголков и цен"}, {**old, "asset": "таблица размеров уголков "},
+                        {**old, "asset": "таблица размеров стульев"}):
+            with self.subTest(changed=changed):
+                self.assertEqual(check(changed), ([(1, "asset")], []))
+        # источник назван: слова сверяются с брифом и у прежней темы
+        self.assertEqual(check(made_up), ([(1, "asset")], []))
+
     def test_no_pages_is_one_general_note(self):
         _, notes, _ = self.run_check(body(topic("кухонный уголок")), pages=())
         self.assertEqual(len(notes), 1)
@@ -389,6 +410,15 @@ class Cli(unittest.TestCase):
             self.assertIn("можно загружать", ok.stdout)
             self.assertIn("источник ценности: общая тема 1", ok.stdout)
             self.assertIn("группа прежнего набора «Стулья»", ok.stdout)
+            again = topic("стул", asset="таблица размеров стульев")
+            (inp / "topics" / "2026-12-02.json").write_bytes(body(again))
+            good.write_bytes(body({**again, "pages": []}))
+            ok = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((ok.returncode, "без источника ценности: 1," in ok.stdout), (0, True), ok.stdout)
+            (inp / "topics" / "2026-12-02.json").unlink()
+            no = subprocess.run(cmd + [str(good)], capture_output=True, text=True)
+            self.assertEqual((no.returncode, "источник ценности не назван" in no.stdout), (1, True), no.stdout)
+            good.write_bytes(body(topic("кухонный уголок")))
             no = subprocess.run(cmd + [str(bad)], capture_output=True, text=True)
             self.assertEqual(no.returncode, 1)
             self.assertIn("brief_sha", no.stdout)

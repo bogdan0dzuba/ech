@@ -1332,6 +1332,16 @@ describe("Клиенты: действия в карточке", () => {
     expect(stopped.queryByRole("button")).toBeNull();
   });
 
+  it("результат отстает от обычного срока: команда видит пометку, без отставания ее нет", async () => {
+    const { unmount } = openCard(row(), {}, { outlook_behind: 120 });
+    expect(await screen.findByText("Проверьте результат")).toBeTruthy();
+    expect(screen.getByText(/с первой статьи прошло дней: 120/)).toBeTruthy();
+    unmount();
+    openCard(row(), {}, { outlook_behind: null });
+    await screen.findByRole("region", { name: "Что мешает" });
+    expect(screen.queryByText("Проверьте результат")).toBeNull();
+  });
+
   it("фактов не хватит на оплаченные статьи: строка с числами, вопросы и что делать дальше", async () => {
     const facts = { enough: 11, need: 30, wait: null, asked_at: null, questions: ["Кухни: сколько времени проходит от заявки до готового результата?"] };
     const line = "Фактов хватит на 11 статей из 30. Что спросить";

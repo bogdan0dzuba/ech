@@ -62,6 +62,7 @@ export default function MonthlyReportPage() {
     <>
       <PageHead title={title} sub={[host, r.period && periodRange(r.period, fmtDate), `собран ${fmtDate(r.built_at)}${r.late ? ", позже срока" : ""}`].filter(Boolean).join(" · ")}>{back}</PageHead>
       <div className="stack-lg">
+        {r.outlook && <p className="small" data-role="outlook">На конец месяца. {r.outlook}</p>}
         <Materials r={r} />
         <Articles r={r} />
         <Numbers r={r} />

@@ -164,6 +164,7 @@ function Card({ c, rows, back, payments, acted, onChanged, onLogin, onPlan }: { 
             </ul>
           )}
           <Blockers p={c.progress} trouble={trouble} />
+          {c.outlook_behind != null && <p className="small" data-role="outlook-behind"><b>Проверьте результат</b>: с первой статьи прошло дней: {c.outlook_behind}, а визитов из поиска по статьям и самих статей в поиске Яндекса в наших данных нет. Это отставание от обычного срока или нет чисел: проверьте подключения и индексацию. Клиенту об этом не сообщается.</p>}
           {c.facts && !c.row.site_off && <FactsNeed f={c.facts} />}
           {(c.duplicates?.length ?? 0) > 0 && <><h3>Возможный дубль</h3><Duplicates c={c} /></>}
         </div>

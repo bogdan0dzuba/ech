@@ -28,6 +28,7 @@ from echo_api import (
     domain_moves,
     google_check,
     index_gate,
+    outlook,
     projects,
     sites_overview,
     support,
@@ -40,6 +41,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, Client, Connection, Membership, Site, SupportSession, now
 from echo_api.publishing import content
+from echo_api.site_health import MSK
 
 log = logging.getLogger("echo_api.clients")
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
@@ -281,6 +283,8 @@ def client_overview_card(client_id: str, admin: Admin = Depends(require_clients)
     asks = _asks(db, [client.id] if _asked(data["row"]) else [])
     data["row"]["asks"] = None if asks is None else asks.get(client.id, [])
     data["facts"] = _facts(db, client.id) if _asked(data["row"]) else None
+    ahead = outlook.view(db, client.id, now().astimezone(MSK).date())
+    data["outlook_behind"] = ahead["days"] if ahead["behind"] else None  # только команде: дней без людей из поиска
     data["can_rename_slug"] = admin.user.platform_role == "super_admin"
     data["login"] = client_seat.state(db, client, admin.user, settings)  # вход клиента в кабинет сотрудника
     return data

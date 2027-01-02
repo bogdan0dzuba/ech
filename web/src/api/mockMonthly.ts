@@ -64,8 +64,8 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
       header: {
         status: "ok",
         body: first
-          ? { month: { from: "2026-12-01", to: "2026-12-31" }, previous_month: { from: "2026-11-01", to: "2026-11-30" }, built_on: "2027-01-14", site: SITE }
-          : { month: { from: "2027-01-01", to: "2027-01-31" }, previous_month: { from: "2026-12-01", to: "2026-12-31" }, built_on: "2027-02-03", site: SITE },
+          ? { month: { from: "2026-12-01", to: "2026-12-31" }, previous_month: { from: "2026-11-01", to: "2026-11-30" }, built_on: "2027-01-14", site: SITE, outlook: "Статей на сайте пока нет. Сроки считаем с первой вышедшей статьи." }
+          : { month: { from: "2027-01-01", to: "2027-01-31" }, previous_month: { from: "2026-12-01", to: "2026-12-31" }, built_on: "2027-02-03", site: SITE, outlook: "Статьи выходят 18 дней, статей на сайте: 2. Из поиска через статьи уже приходили люди: визитов за все время не меньше 46. Через статьи уже есть заявки." },
       },
       materials: {
         status: "ok",

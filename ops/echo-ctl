@@ -5,7 +5,7 @@
 #   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
 #   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo; на базе новее кода (откат через миграцию) отказ до копии
-#   rollback-check SHA       можно ли вернуть релиз SHA на нынешнюю базу (Issue #2049, только чтение, без общей блокировки): schema=head | newer | off и строки migration=ФАЙЛ, которых релиз не знает; добавляющие ли они, решает ops/deploy-recover.sh; отказ, если нет окружения python или ревизия базы не определена
+#   rollback-check SHA       можно ли вернуть релиз SHA на нынешнюю базу (Issue #2049, только чтение, без общей блокировки): api=on | off, schema=head | newer и строки migration=ФАЙЛ, которых релиз не знает; добавляющие ли они, решает ops/deploy-recover.sh; отказ, если нет окружения python или ревизия базы не определена
 #   live-checks ok|red НОМЕР итог живых проверок после выката и номер запуска Actions (Issue #2048): красный итог сторож echo-watch отправляет команде
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и миграции: база старше кода отказ, новее кода после отката предупреждение)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
@@ -799,15 +799,16 @@ schema_gate() {  # schema_gate VENV_ID APIDIR РЕЛИЗ allow|refuse: верн�
 migrations_of() {  # migrations_of SHA: имена файлов миграций релиза по порядку
   find "$ROOT/releases/$1/api/migrations/versions" -maxdepth 1 -type f -name '*.py' -printf '%f\n' | sort
 }
+rollback_api() { if [[ -f $FLAG ]]; then echo "api=on"; else echo "api=off"; fi; }   # должен ли API ответить после отката
 rollback_check() {  # rollback_check SHA: подходит ли релизу нынешняя база (Issue #2049). Ничего не меняет
   local sha=$1 api vid cur state r a v known="" names n
   api=$(release_api "$sha") || exit 1
   vid=$(lock_id "$api") || exit 1
   [[ -x $VENVS/$vid/bin/python ]] || die "rollback-check: окружения python релиза $sha на сервере уже нет"
-  [[ -f $FLAG ]] || { echo "schema=off"; return 0; }   # API выключен: базу релиз не трогает
+  # Схема проверяется и при остановленном API: после отката его включат на той же базе
   state=$(schema_state "$vid" "$api") || state=unknown
   case "$state" in
-    head) echo "schema=head"; return 0 ;;
+    head) rollback_api; echo "schema=head"; return 0 ;;
     newer\ *) ;;
     behind) die "rollback-check: база старше релиза $sha: откат невозможен" ;;
     *) die "rollback-check: ревизия базы не определена (база недоступна или сбой alembic, подробности в журнале сервера)" ;;
@@ -826,7 +827,7 @@ rollback_check() {  # rollback_check SHA: подходит ли релизу н�
   while read -r n; do
     [[ "$n" =~ ^[0-9]{4}_[a-z0-9_]{1,80}\.py$ ]] || die "rollback-check: неожиданное имя файла миграции"
   done <<< "$names"
-  echo "schema=newer"
+  rollback_api; echo "schema=newer"
   sed 's/^/migration=/' <<< "$names"
 }
 site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код

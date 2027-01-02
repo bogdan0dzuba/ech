@@ -239,9 +239,12 @@ bad_certs() {  # имена, у которых Caddy отдает сертифи
 }
 
 live_checks() {  # красный итог держится, пока живые проверки не пройдут после следующего выката
-  local res="" id=""
+  local res="" id="" bad ok told sent
   [[ ! -f $LIVE_CHECKS ]] || read -r res id < "$LIVE_CHECKS"
-  if [[ $res == red && $id =~ ^[0-9]{1,20}$ ]]; then problem live 0 "проверки после выката не прошли: $LIVE_RUNS/$id"
+  if [[ $res == red && $id =~ ^[0-9]{1,20}$ ]]; then
+    # красный после зеленого это новая беда, даже если «прошло» еще не сказано: выкаты идут чаще, чем длится CALM
+    st_read live; if (( ok > 0 )); then bad=0 ok=0 told=0; st_write live; fi
+    problem live 0 "проверки после выката не прошли: $LIVE_RUNS/$id"
   else fine live "проверки после выката"; fi
 }
 

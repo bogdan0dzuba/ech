@@ -99,7 +99,8 @@ set_previous() {  # $1 пусто: файл previous убирается
 # (перезапуск красного запуска, второе нажатие) вернул бы его на сервер. Отметка действует, пока совпадает с previous.
 rolled_back() {
   local m; m=$(cat "$ROOT/rolled-back" 2>/dev/null || true)
-  if [[ -n "$m" && "$m" == "$(cat "$ROOT/previous" 2>/dev/null || true)" ]]; then printf '%s' "$m"; fi
+  # равна и текущему: откат по SHA оборвался до смены current, с релиза не ушли
+  if [[ -n "$m" && "$m" == "$(cat "$ROOT/previous" 2>/dev/null || true)" && "$m" != "$(current_id)" ]]; then printf '%s' "$m"; fi
 }
 set_rolled_back() {  # $1 пусто: отметка убирается
   if [[ -n "$1" ]]; then
@@ -118,7 +119,7 @@ worked() {
   printf '%s\n' "$p" "$c" | grep -xE '[0-9a-f]{40}' || true
 }
 set_worked() {  # stdin: новый список
-  tail -n 50 > "$ROOT/worked.tmp"; mv -T -- "$ROOT/worked.tmp" "$ROOT/worked"
+  tail -n 50 > "$ROOT/worked.tmp" && mv -T -- "$ROOT/worked.tmp" "$ROOT/worked"
 }
 targets() {  # на что можно откатиться по SHA: отработавшие раньше текущего и еще лежащие на диске, от нового к старому
   local id cur; cur=$(current_id)
@@ -144,6 +145,7 @@ revert_failed_switch() {
   point "$back" || { log "ОШИБКА: откат не удался: не удалось переключить current на $back (нужен человек)"; exit "$RC_ROLLBACK_FAILED"; }
   set_rolled_back "$mark" || true
   set_previous "$prev_file" || true
+  { worked | sed "/^$back\$/q"; } | set_worked || true   # релиз, с которого сервер ушел сам, не отработал
   if restart_api "$back"; then
     log "откат выполнен: current возвращен на $back, echo-api перезапущен"
     exit "$RC_ROLLED_BACK"
@@ -195,7 +197,8 @@ case "${1:-}" in
       revert_failed_switch "$back" "$prev_file" "$mark"
     fi
     # все, что в списке после прежнего текущего, это релизы, с которых ушел сам сервер: они не отработали
-    { sed "/^$cur\$/q" <<< "$history" | grep -vx "$id" || true; printf '%s\n' "$id"; } | set_worked ;;
+    { sed "/^$cur\$/q" <<< "$history" | grep -vx "$id" || true; printf '%s\n' "$id"; } | set_worked \
+      || log "ВНИМАНИЕ: список отработавших релизов не записан, откат по SHA на них может быть недоступен" ;;   # сам выкат удался
   rollback)
     [[ $# -le 2 ]] || die "лишние аргументы"
     cur=$(current_id)
@@ -210,14 +213,16 @@ case "${1:-}" in
       old_prev=$(cat "$ROOT/previous" 2>/dev/null || true)
       old_mark=$(rolled_back)
       sed "/^$id\$/q" <<< "$history" | set_worked   # до переключения: обрыв не оставит в списке релиз, с которого уходим
+      # previous первым: обрыв на любом шаге до point оставит previous равным current, и обычный откат откажет сам; обрыв
+      # после point оставит отметку действующей, и повтор запуска перезапустит API
+      set_previous "$cur"
       set_rolled_back "$cur"
       point "$id"
-      set_previous "$cur"
       log "rollback: $cur -> $id (выбран по SHA)"
       restart_api "$id" db && exit 0
       # Выбранный релиз не поднялся: нынешний хотя бы отвечает. Возврат выходит с кодом 10 или 11
       log "ОШИБКА: echo-api на релизе $id не поднялся, возвращаю $cur"
-      set_worked <<< "$history"
+      set_worked <<< "$history" || true   # сбой записи не должен остановить возврат
       revert_failed_switch "$cur" "$old_prev" "$old_mark"
     fi
     prev=$(cat "$ROOT/previous" 2>/dev/null || true)

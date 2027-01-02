@@ -21,6 +21,7 @@ case "\$1" in
   restart)
     id=\$(basename "\$(readlink "$T/current" 2>/dev/null)")
     echo "\$id" >> "$T/restarts"
+    [[ ! -e "$T/full" ]] || mkdir -p "$T/worked.tmp"
     grep -qx "\$id" "$T/hang" 2>/dev/null && sleep 30
     ! grep -qx "\$id" "$T/bad" 2>/dev/null ;;
   is-failed) grep -qx "\$(basename "\$(readlink "$T/current")")" "$T/crash" 2>/dev/null ;;
@@ -286,5 +287,18 @@ two; rm "$T/worked"; [[ "$(tg)" == "$A " && ! -e "$T/worked" ]] || fail "18ж: '
 two; "$T/ds" rollback 2>/dev/null; rm "$T/worked"; [[ -z "$(tg)" ]] || fail "18ж: откаченный B в списке '$(tg)'"
 # 18з. закрытый канал SSH: откат доходит до перезапуска
 four; rc=0; ( sleep 0.3; exec "$T/ds" rollback "$B" ) 2> >(true) || rc=$?; [[ "$rc" == 0 && $(cur) == "$B" && "$(restarts)" == "$B" ]] || fail "18з: rc=$rc"
+# 18и. место на диске кончилось за время перезапуска (список не пишется): возврат все равно выполнен, удачный выкат не красный
+four; dead "$A"; : > "$T/full"; rc=$(rc_of "$T/ds" rollback "$A"); rm -rf "$T/full" "$T/worked.tmp"
+[[ "$rc" == 10 && "$(status)" == "current=$D previous=$C " && "$(restarts)" == "$A $D" ]] || fail "18и: rc=$rc '$(status)'"
+four; : > "$T/full"; rc=$(rc_of "$T/ds" switch "$G"); rm -rf "$T/full" "$T/worked.tmp"; [[ "$rc" == 0 && $(cur) == "$G" ]] || fail "18и: выкат rc=$rc"
+# 18к. процесс убит посреди отката на A: обычный откат не возвращает релиз, с которого уходили, повтор доводит дело до конца
+killed() { sed "$1" "$T/ds" > "$T/ds-kill"; ! cmp -s "$T/ds" "$T/ds-kill" || fail "18к: подмена не сработала"; chmod +x "$T/ds-kill"; "$T/ds-kill" rollback "$A" 2>/dev/null && fail "18к: не убит" || true; }
+for at in 's/^      point "\$id"$/      kill -9 $$/' 's/^      set_rolled_back "\$cur"$/      kill -9 $$/'; do   # второй: в обеих ветках отката отступ один
+  four; killed "$at"; [[ "$(status)" == "current=$D previous=$D " ]] || fail "18к: до смены релиза '$(status)'"
+  rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 1 && $(cur) == "$D" ]] || fail "18к: обычный откат rc=$rc"
+  "$T/ds" rollback "$A" 2>/dev/null; [[ "$(status)" == "current=$A previous=$D rolledback=$D " ]] || fail "18к: повтор '$(status)'"
+done
+four; killed 's/^      log "rollback: .*выбран по SHA.*/      kill -9 $$/'; [[ "$(status)" == "current=$A previous=$D rolledback=$D " && -z "$(restarts)" ]] || fail "18к: после смены '$(status)'"
+"$T/ds" switch "$A" 2>/dev/null; [[ "$(status)" == "current=$A previous=$D rolledback=$D " && "$(restarts)" == "$A" && -z "$(tg)" ]] || fail "18к: перезапуск '$(status)'"
 
 echo "deploy-switch: все проверки прошли"

@@ -30,7 +30,7 @@ cat > "$T/bin/ssh" <<STUB
 cmd=\${@: -1}
 if [[ -s "$T/down" ]]; then n=\$(cat "$T/down"); if (( n > 0 )); then echo \$((n-1)) > "$T/down"; exit 255; fi; fi
 case "\$cmd" in
-  "sudo -n /opt/echo/bin/deploy-switch status") if [[ -f "$T/status-empty" ]]; then rc=0; else "$T/ds" status; rc=\$?; fi ;;
+  "sudo -n /opt/echo/bin/deploy-switch status") if [[ -f "$T/status-empty" ]] || { [[ -f "$T/status-empty-after" ]] && grep -q 'switch rollback' "$T/ssh.log"; }; then rc=0; else "$T/ds" status; rc=\$?; fi ;;
   "sudo -n /opt/echo/bin/deploy-switch rollback") if [[ -s "$T/misroute" ]]; then "$T/ds" switch "\$(cat "$T/misroute")"; rc=\$?; else "$T/ds" rollback; rc=\$?; fi ;;
   "sudo -n /opt/echo/bin/deploy-switch "*) args=\${cmd#sudo -n /opt/echo/bin/deploy-switch }; "$T/ds" \$args; rc=\$? ;;
   "test -x /opt/echo/bin/echo-ctl") [[ ! -f "$T/ctl-down" ]] || exit 255; [[ -f "$T/ctl" ]]; rc=\$? ;;
@@ -259,7 +259,7 @@ reset; sw "$A"; sw "$B"; rec manual-rollback; [[ $rc == 0 ]] && ! note || fail "
 mkdir -p "$T/mig"
 printf 'from alembic import op\nimport sqlalchemy as sa\nrevision = "0201"\ndown_revision = "0200"\ndef upgrade():\n    op.add_column("article", sa.Column("x", sa.Text(), nullable=True))\ndef downgrade():\n    pass\n' > "$T/mig/0201_add.py"
 printf 'from alembic import op\nrevision = "0202"\ndown_revision = "0201"\ndef upgrade():\n    op.drop_column("article", "x")\ndef downgrade():\n    pass\n' > "$T/mig/0202_drop.py"
-three() { reset; sw "$A"; sw "$B"; sw "$C"; echo 'флаг-запуска=есть' > "$T/ctl"; echo schema=head > "$T/check"; rm -f "$T/ssh.log"; }
+three() { reset; sw "$A"; sw "$B"; sw "$C"; echo 'флаг-запуска=есть' > "$T/ctl"; printf 'api=on\nschema=head\n' > "$T/check"; rm -f "$T/ssh.log"; }
 said() { grep -q "$1" "$T/ssh.log"; }
 untouched() { [[ $rc == 1 && $(cur) == "$C" && $(rollbacks) == 0 ]] && grep -q '::error::' "$T/out"; }
 # 30. база та же: откат через релиз, сайт и API подтверждены, публикатор не трогаем
@@ -267,18 +267,28 @@ three; rec manual-rollback "$A"
 [[ $rc == 0 && $(cur) == "$A" && "$(cat "$T/apiver")" == "$A" ]] && ! said publisher-disable && grep -q "Ручной откат: $C -> $A" "$T/summary" || { cat "$T/out"; fail "30: rc=$rc current=$(cur)"; }
 # 30б. повтор того же запуска: второго переключения нет, состояние подтверждено
 rec manual-rollback "$A"; [[ $rc == 0 && $(cur) == "$A" && $(rollbacks) == 1 ]] || { cat "$T/out"; fail "30б: rc=$rc"; }
+# 30в. прошлый запуск оборвался до перезапуска: релиз сменен, API держит прежний код; повтор перезапускает API
+echo "$C" > "$T/apiver"; rec manual-rollback "$A"; [[ $rc == 0 && "$(cat "$T/apiver")" == "$A" && $(rollbacks) == 1 ]] || { cat "$T/out"; fail "30в: rc=$rc"; }
+# 30г. API остановлен: его версия не обязательна; сервер не сказал, включен ли API: отказ; состояние echo-ctl (ждет долгие команды) до переключения не спрашиваем
+three; printf 'api=off\nschema=head\n' > "$T/check"; echo x > "$T/ctl"; rec manual-rollback "$A"; [[ $rc == 0 && $(cur) == "$A" ]] || { cat "$T/out"; fail "30г: rc=$rc"; }
+three; rec manual-rollback "$A"; [[ "$(sed '/switch rollback/,$d' "$T/ssh.log")" != *'echo-ctl status'* ]] || fail "30г: status до переключения"
+three; echo schema=head > "$T/check"; rec manual-rollback "$A"; untouched || fail "30г: без api= rc=$rc"
 # 31. после релиза только добавляющая миграция: публикатор выключен до переключения
-three; printf 'schema=newer\nmigration=0201_add.py\n' > "$T/check"; rec manual-rollback "$A"
-[[ $rc == 0 && $(cur) == "$A" && "$(grep -nE 'publisher-disable|switch rollback' "$T/ssh.log" | cut -d: -f1 | tr '\n' ' ')" =~ ^[0-9]+\ [0-9]+\ $ ]] && grep -E 'publisher-disable|switch rollback' "$T/ssh.log" | head -n 1 | grep -q publisher && grep -q 'Публикатор выключен' "$T/summary" || { cat "$T/out"; fail "31: rc=$rc"; }
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; rec manual-rollback "$A"
+[[ $rc == 0 && $(cur) == "$A" && "$(grep -nE 'publisher-disable|switch rollback' "$T/ssh.log" | cut -d: -f1 | tr '\n' ' ')" =~ ^[0-9]+\ [0-9]+\ $ && "$(grep -m 1 -E 'publisher-disable|switch rollback' "$T/ssh.log")" == *publisher* ]] && grep -q 'Публикатор выключен' "$T/summary" || { cat "$T/out"; fail "31: rc=$rc"; }
+# 31б. связь пропала после переключения: первый запуск и повтор оба говорят о выключенном публикаторе
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; echo 'switch rollback' > "$T/drop-after";
+touch "$T/status-empty-after"; rec manual-rollback "$A"; rm -f "$T/status-empty-after"; [[ $rc == 1 ]] && grep -q 'состояние неизвестно.*Публикатор выключен' "$T/out" || { cat "$T/out"; fail "31б: rc=$rc"; }
+rm -f "$T/drop-after" "$T/summary"; rec manual-rollback "$A"; [[ $rc == 0 && $(rollbacks) == 1 ]] && grep -q 'Публикатор выключен' "$T/summary" || { cat "$T/out"; fail "31б: повтор rc=$rc"; }
 # 32. миграция удаляет столбец, неизвестна main, имя с путем, список пуст, непонятный ответ: отказ до переключения
-for c in 'schema=newer\nmigration=0201_add.py\nmigration=0202_drop.py\n' 'schema=newer\nmigration=0203_none.py\n' 'schema=newer\nmigration=../mig/0201_add.py\n' 'schema=newer\n' 'чужое\n'; do
+for c in 'api=on\nschema=newer\nmigration=0201_add.py\nmigration=0202_drop.py\n' 'api=on\nschema=newer\nmigration=0203_none.py\n' 'api=on\nschema=newer\nmigration=../mig/0201_add.py\n' 'api=on\nschema=newer\n' 'чужое\n'; do
   three; printf "$c" > "$T/check"; rec manual-rollback "$A"; untouched && ! said publisher-disable || { cat "$T/out"; fail "32: $c rc=$rc"; }
 done
-three; printf 'schema=newer\nmigration=0201_add.py\nmigration=0202_drop.py\n' > "$T/check"; rec manual-rollback "$A"; grep -q '(0202_drop.py)' "$T/out" || fail "32: причина не названа"
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\nmigration=0202_drop.py\n' > "$T/check"; rec manual-rollback "$A"; grep -q '(0202_drop.py)' "$T/out" || fail "32: причина не названа"
 # 33. сервер отказал в проверке базы или окружения; публикатор не выключился: отказ до переключения
 three; echo 'ОШИБКА: rollback-check: окружения python уже нет' > "$T/check"; echo 1 > "$T/check-rc"; rec manual-rollback "$A"; untouched && grep -q 'ничего не изменено.*окружения python' "$T/out" || { cat "$T/out"; fail "33: rc=$rc"; }
-three; printf 'schema=newer\nmigration=0201_add.py\n' > "$T/check"; echo 1 > "$T/pub-rc"; rec manual-rollback "$A"; untouched || fail "33: публикатор rc=$rc"
-three; printf 'schema=newer\nmigration=0201_add.py\n' > "$T/check"; echo 3 > "$T/pub-rc"; rec manual-rollback "$A"; [[ $rc == 0 && $(cur) == "$A" ]] || fail "33: без таймера публикатора rc=$rc"
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; echo 1 > "$T/pub-rc"; rec manual-rollback "$A"; untouched || fail "33: публикатор rc=$rc"
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; echo 3 > "$T/pub-rc"; rec manual-rollback "$A"; [[ $rc == 0 && $(cur) == "$A" ]] || fail "33: без таймера публикатора rc=$rc"
 # 34. релиз не работал, текущий, неполный SHA, нет связи
 D=$(printf '4%.0s' {1..40}); mkdir -p "$T/releases/$D/site"; echo x > "$T/releases/$D/site/index.html"
 three; rec manual-rollback "$D"; untouched && grep -q "Можно на: $B $A" "$T/out" || { cat "$T/out"; fail "34: rc=$rc"; }
@@ -286,8 +296,8 @@ three; rec manual-rollback "$C"; untouched || fail "34: текущий rc=$rc"
 for bad in "${A:0:12}" "$A; id" ''; do three; rec manual-rollback "$bad"; [[ $rc == 2 && ! -s "$T/ssh.log" ]] || fail "34: «$bad» rc=$rc"; done
 three; echo 99 > "$T/down"; rec manual-rollback "$A"; [[ $rc == 1 && $(cur) == "$C" ]] && grep -q "нет связи" "$T/out" || fail "34: нет связи rc=$rc"
 # 35. выбранный релиз не поднялся: сервер вернул нынешний, запуск красный и говорит о выключенном публикаторе
-three; printf 'schema=newer\nmigration=0201_add.py\n' > "$T/check"; echo "$A" > "$T/bad"; rec manual-rollback "$A"
-[[ $rc == 1 && $(cur) == "$C" ]] && grep -q "не выполнен (код 10), на сервере $C. Публикатор остался выключен" "$T/out" || { cat "$T/out"; fail "35: rc=$rc"; }
+three; printf 'api=on\nschema=newer\nmigration=0201_add.py\n' > "$T/check"; echo "$A" > "$T/bad"; rec manual-rollback "$A"
+[[ $rc == 1 && $(cur) == "$C" ]] && grep -q "не выполнен (код 10), на сервере $C. Публикатор выключен" "$T/out" || { cat "$T/out"; fail "35: rc=$rc"; }
 # 36. связь оборвалась во время переключения: итог по состоянию сервера
 three; echo 'switch rollback' > "$T/drop-after"; rec manual-rollback "$A"; [[ $rc == 0 && $(cur) == "$A" ]] || { cat "$T/out"; fail "36: rc=$rc"; }
 # 37. сайт после отката не отвечает версией релиза: красный

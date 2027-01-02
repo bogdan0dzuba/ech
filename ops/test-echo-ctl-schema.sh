@@ -128,8 +128,8 @@ rel() {  # rel SHA ВЕРШИНА: релиз со всеми миграциям
 }
 rc_check() { echo "$1" > "$T/rev"; rc=0; : > "$T/calls"; "$E" rollback-check "${2:-$O}" > "$T/o" 2> "$T/e" || rc=$?; ! grep -q TOPSECRET "$T/o" "$T/e" "$T/log/ctl.log" || fail "rollback-check: пароль базы"; }
 rel "$O" 0180; rel "$R" 0182; : > "$T/api-enabled"
-rc_check 0180; [[ $rc == 0 && "$(cat "$T/o")" == schema=head ]] || fail "rollback-check, база та же: rc=$rc $(cat "$T/o" "$T/e")"
-rc_check 0182; [[ $rc == 0 && "$(cat "$T/o")" == $'schema=newer\nmigration=0181_m.py\nmigration=0182_m.py' && ! -s $T/calls ]] || fail "rollback-check через миграции: rc=$rc $(cat "$T/o" "$T/e")"
+rc_check 0180; [[ $rc == 0 && "$(cat "$T/o")" == $'api=on\nschema=head' ]] || fail "rollback-check, база та же: rc=$rc $(cat "$T/o" "$T/e")"
+rc_check 0182; [[ $rc == 0 && "$(cat "$T/o")" == $'api=on\nschema=newer\nmigration=0181_m.py\nmigration=0182_m.py' && ! -s $T/calls ]] || fail "rollback-check через миграции: rc=$rc $(cat "$T/o" "$T/e")"
 # базу обновил релиз, который сам не поднялся: текущий ее ревизии тоже не знает
 rc_check 0183; [[ $rc == 1 ]] && grep -q 'ни один релиз на сервере не знает' "$T/e" || fail "rollback-check, ревизию никто не знает: rc=$rc"
 rel "$N" 0183; rc_check 0183; [[ $rc == 0 && "$(grep -c '^migration=018[123]_m.py$' "$T/o")" == 3 ]] || fail "rollback-check после неудачного выката: rc=$rc $(cat "$T/o" "$T/e")"
@@ -138,6 +138,7 @@ for b in 0179 down; do rc_check $b; [[ $rc == 1 && ! -s $T/o ]] || fail "rollbac
 rc_check 0182 "${O:0:12}"; [[ $rc == 1 ]] || fail "rollback-check: неполный SHA"
 # долгая команда echo-ctl откат не держит
 ( exec 8> "$T/run/echo-ctl.lock"; flock 8; sleep 3 ) & sleep 0.3; s=$SECONDS; rc_check 0182; [[ $rc == 0 ]] && (( SECONDS - s < 3 )) || fail "rollback-check ждет общую блокировку"; wait
-rm "$T/api-enabled"; rc_check 0182; [[ $rc == 0 && "$(cat "$T/o")" == schema=off ]] || fail "rollback-check при выключенном API: rc=$rc"; : > "$T/api-enabled"
+# API остановлен (api-stop): база проверяется все равно, его включат на ней же
+rm "$T/api-enabled"; rc_check 0182; [[ $rc == 0 && "$(head -n 2 "$T/o")" == $'api=off\nschema=newer' ]] || fail "rollback-check при выключенном API: rc=$rc"; : > "$T/api-enabled"
 mv "$(cat "$T/venv-$O")" "$T/gone"; rc_check 0182; [[ $rc == 1 ]] && grep -q 'окружения python' "$T/e" || fail "rollback-check без окружения: rc=$rc"
 echo "OK: команды echo-ctl и ревизия базы, проверено команд: $n"

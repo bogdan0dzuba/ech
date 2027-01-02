@@ -128,24 +128,35 @@ manual_rollback() {
 # Откат на любой отработавший релиз, который еще лежит на сервере (Issue #2049). Все, что может его запретить, проверяется до
 # переключения: работал ли релиз, цело ли его окружение python, работает ли он на нынешней базе. Последнее верно, если после него
 # применены только добавляющие миграции: то же правило (scripts/migration_gate.py), по которому их выкатывают без человека.
+publisher_off() {  # прежний код может отправить пост, который клиент изменил и не утвердил (решение 1929, п. 6)
+  local rc=0
+  remote "sudo -n /opt/echo/bin/echo-ctl publisher-disable" || rc=$?
+  # 3: таймера публикатора на сервере нет
+  (( rc == 0 || rc == 3 )) || { echo "публикатор не выключился (код $rc)"; return 1; }
+  (( rc == 3 )) || PUB_OFF=1
+}
+PUB_OFF=0
 rollback_to() {
-  local want=$1 before req out rc=0 vrc=0 n bad="" disabled=0
+  local want=$1 before req out rc=0 vrc=0 n bad="" on=''
   [[ "$want" =~ ^[0-9a-f]{40}$ ]] || { err "нужен полный SHA релиза (40 знаков), получено «${want:0:60}»"; return 2; }
   read_status || { err "нет связи с сервером, ничего не изменено"; return 1; }
   before=$CUR
-  req=$(api_required) || { err "не удалось узнать, включен ли API, ничего не изменено"; return 1; }
   if [[ "$want" == "$CUR" ]]; then
     # повтор запуска после обрыва связи: откат уже выполнен, остается подтвердить его
     [[ -n "$RBK" ]] || { err "$want уже текущий релиз, откатывать нечего"; return 1; }
     echo "$want уже на сервере после отката с $RBK: только проверяю"
+    req=$(api_required) || { err "не удалось узнать, включен ли API"; return 1; }
+    out=$(remote "sudo -n /opt/echo/bin/echo-ctl rollback-check $want" 2>&1) || out=""
+    if ! grep -q '^schema=head$' <<< "$out"; then publisher_off || { err "откат на $want выполнен, но публикатор не выключен: «Запуск API», publisher-disable"; return 1; }; fi
   else
     out=$(remote "sudo -n $SWITCH targets" 2>/dev/null) || { err "сервер не показал список релизов для отката, ничего не изменено"; return 1; }
     echo "можно откатиться на: $(tr '\n' ' ' <<< "${out:-нет}")"
     grep -qx "$want" <<< "$out" || { err "на релиз $want откатиться нельзя: он не работал на сервере до текущего, с него ушли откатом или его каталог уже удален. Можно на: $(tr '\n' ' ' <<< "${out:-нет}"). Ничего не изменено"; return 1; }
     out=$(remote "sudo -n /opt/echo/bin/echo-ctl rollback-check $want" 2>&1) || { printf '%s\n' "$out"; err "релиз $want не подходит серверу, ничего не изменено: $(tail -n 1 <<< "$out")"; return 1; }
     printf '%s\n' "$out"
+    case "$(sed -n 's/^api=//p' <<< "$out")" in on) req=1 ;; off) req=0 ;; *) err "сервер не сказал, включен ли API, ничего не изменено"; return 1 ;; esac
     case "$(sed -n 's/^schema=//p' <<< "$out")" in
-      head|off) ;;
+      head) ;;
       newer)
         n=$(sed -n 's/^migration=//p' <<< "$out")
         [[ -n "$n" ]] || { err "сервер не назвал миграции после релиза $want, ничего не изменено"; return 1; }
@@ -153,27 +164,28 @@ rollback_to() {
           [[ "$n" =~ ^[0-9]{4}_[a-z0-9_]{1,80}\.py$ && -f "$MIGRATIONS/$n" ]] && python3 -I "$MIGRATION_GATE" "$MIGRATIONS/$n" || bad+="${bad:+, }$n"
         done < <(sed -n 's/^migration=//p' <<< "$out")
         [[ -z "$bad" ]] || { err "база уже не подходит релизу $want: после него применены миграции не только с добавляющими операциями ($bad). Ничего не изменено. Нужен revert-коммит в main и выкат его полным SHA"; return 1; }
-        # прежний код может отправить пост, который клиент изменил и не утвердил (решение 1929, п. 6): выключаем до переключения
-        remote "sudo -n /opt/echo/bin/echo-ctl publisher-disable" || rc=$?
-        # 3: таймера публикатора на сервере нет
-        (( rc == 0 || rc == 3 )) || { err "публикатор не выключился (код $rc), релиз не переключен"; return 1; }
-        (( rc == 3 )) || disabled=1
-        rc=0 ;;
+        publisher_off || { err "публикатор не выключился, релиз не переключен"; return 1; } ;;
       *) err "сервер не сказал, подходит ли база релизу $want, ничего не изменено"; return 1 ;;
     esac
+    (( PUB_OFF == 0 )) || on=". Публикатор выключен: «Запуск API», publisher-run, затем publisher-enable"
     remote "sudo -n $SWITCH rollback $want" || rc=$?
-    read_status || { err "после отката нет связи с сервером: состояние неизвестно"; return 1; }
+    read_status || { err "после отката нет связи с сервером: состояние неизвестно, повторите запуск$on"; return 1; }
     echo "откат: код $rc, current $before -> ${CUR:-нет}"
     if [[ "$CUR" != "$want" ]]; then
-      local on=""; (( disabled == 0 )) || on=". Публикатор остался выключен: «Запуск API», publisher-run, затем publisher-enable"
       err "откат на $want не выполнен (код $rc), на сервере ${CUR:-нет релиза}$on"; return 1
     fi
   fi
   verify "$want" "$req" || vrc=$?
+  if (( vrc == 2 )) && [[ "$before" == "$want" ]]; then
+    # прошлый запуск оборвался между сменой релиза и перезапуском: switch текущего релиза перезапускает API и отметку не снимает
+    echo "API держит прежний код: перезапускаю"
+    remote "sudo -n $SWITCH switch $want" || true
+    vrc=0; verify "$want" "$req" || vrc=$?
+  fi
   if (( vrc == 1 )); then err "после отката сайт не отвечает версией $want"; return 1; fi
   if (( vrc == 2 )); then err "после отката API не отвечает версией $want (api_required=$req)"; return 1; fi
   summary "### Ручной откат: ${RBK:-$before} -> $want, сайт и API подтверждены. Автовыкат стоит до ручного выката исправления полным SHA"
-  (( disabled == 0 )) || { echo "::warning::публикатор выключен до выката исправления"; summary "### Публикатор выключен: прежний код не знает новых отметок базы. После выката исправления: «Запуск API», publisher-run, затем publisher-enable"; }
+  (( PUB_OFF == 0 )) || { echo "::warning::публикатор выключен до выката исправления"; summary "### Публикатор выключен: прежний код не знает новых отметок базы. После выката исправления: «Запуск API», publisher-run, затем publisher-enable"; }
 }
 
 # База при откате не возвращается (решение 21). Если откат прошел через миграцию, прежний код не знает новую ревизию: сайт, API
@@ -214,6 +226,8 @@ case "${1:-}" in
     [[ $# -le 2 ]] || { echo "лишние аргументы" >&2; exit 2; }
     rc=0
     if [[ $# -eq 2 ]]; then rollback_to "$2" || rc=$?; else manual_rollback || rc=$?; fi
+    # ворота автовыката видят запуск отката, а не его итог
+    (( rc == 0 )) || summary "### Автовыкат стоит и после неудачного отката: его возобновит ручной «Выкат» полным SHA"
     (( rc == 2 )) || { site_follow; schema_note; }
     exit "$rc" ;;
   *) echo "команды: after-failure <sha> <prev|none> <0|1> | manual-rollback [<sha>]" >&2; exit 2 ;;

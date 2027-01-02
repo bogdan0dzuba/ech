@@ -5,7 +5,7 @@ import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, DateRange, MetricPeriods } from "../../api/types";
 import { DayChart } from "../../ui/DayChart";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
-import { neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
+import { leadsWhy, neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
 import { SumTile } from "./Summary";
 import { fmtDate, sentence } from "../../ui/kit";
 import { useSetupWhy } from "../setupWhy";
@@ -153,7 +153,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
           const lead = data && !missingLead ? leadOf(data) : null;
           if ((tile || lead) && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
-            const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals" } : periodReason(data);
+            const reason = missingLead ? leadsWhy(me.site?.lead_goals_state === "auto") : periodReason(data);
             if (lead) return <SumTile key={def.id} t={{ id: tile ?? def.id, label: def.label, value: null, foot: def.origin, why: { text: lead.note, link: lead.to, linkText: lead.label } }} />;
             return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
           }

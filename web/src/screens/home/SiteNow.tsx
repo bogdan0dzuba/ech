@@ -4,7 +4,7 @@ import { useApi } from "../../api/context";
 import type { Insights, MetricDaySource, MetricPeriod, MetricPeriods } from "../../api/types";
 import { useSiteOff } from "../../auth/session";
 import { deltaView } from "../../change";
-import { periodReason, rangeText } from "../../home";
+import { leadsWhy, periodReason, rangeText } from "../../home";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { BlockError, useBlock, type Block } from "./block";
 import { SumTile } from "./Summary";
@@ -67,8 +67,8 @@ export function SiteNow({ period, google, insights }: { period: MetricPeriod; go
           const prev = data.previous?.values[t.key];
           const known = typeof cur === "number" && Number.isFinite(cur);
           if (!known && t.key === "leads") {
-            // заявок нет в ответе при «ok»: цели-заявки не отмечены или набор целей сменился (решение 138); не ноль
-            return <SumTile key={t.id} t={{ id: `site_${t.id}`, label: t.label, value: null, foot: FOOT[t.id], why: { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals", linkText: "Цели" } }} />;
+            // экран только у отключенного сайта. Заявок нет в ответе при «ok»: цели-заявки не отмечены или набор целей сменился (решение 138); не ноль
+            return <SumTile key={t.id} t={{ id: `site_${t.id}`, label: t.label, value: null, foot: FOOT[t.id], why: leadsWhy(false) }} />;
           }
           const range = rangeText(data.current.from, data.current.to);
           // «с начала работы» и сравнение без контроля подписываются так же, как в «Аналитике» (решения 148 и 864 п. 2)

@@ -17,7 +17,9 @@ READ ONLY): токен у границы срока это отказ `token_exp
 после успеха той, от которой она зависит; успех: HTTP 200, форма ответа понятна,
 выборки нет (accuracy=full, sampled=false):
 - m0, m1: параметры счетчика (с дополнительным полем publisher_options и без): часовой пояс, признаки контентной
-  аналитики;
+  аналитики, включены ли автоматические цели;
+- g0 (Issue #2233): список целей счетчика: сколько их и какие у цели и условия поля, затем строки g0.1, g0.2 и далее по
+  видам целей: тип, кто завел, состояние, типы условий. По ним сверяем формат, в котором цель создавать;
 - v0 -> v1 -> v1g: визиты по странице входа, затем поиск без роботов, затем с отмеченной целью заявки;
 - p0 -> p1 -> p2 -> p2b -> p2c: просмотры материалов по адресу, затем доскроллы и дочтения (проверка 0 <= R <= S <= V),
   время (сумма, среднее) и посетители;
@@ -37,7 +39,8 @@ READ ONLY): токен у границы срока это отказ `token_exp
 Журнал Actions публичный (Issue #180, решения 110 и 133): наружу строки `<проба>: ключ=значение ...` только из закрытых
 наборов: HTTP-статус, закрытый код ошибки Метрики (error_type, [a-z_]), число строк отчета, признаки (выборка,
 округление числа строк, наличие поля в ответе, порядок R <= S <= V, настройка контентной аналитики: включена ли и
-какая разметка, право аккаунта на счетчик, выдано ли право записи). Адресов страниц, значений
+какая разметка, право аккаунта на счетчик, выдано ли право записи), слова типов целей и их условий. Названий целей,
+значений условий (кроме общих слов вида all_messengers), адресов страниц, значений
 группировок, значений показателей (посетители, просмотры), номеров счетчика и целей, токена и текстов ответов нет.
 Нет данных = «нет данных»: проба без строк это `rows=0`, не «работает» и не «не работает» (200 при пустой выдаче
 подтверждает только синтаксис в этом контексте).
@@ -62,6 +65,7 @@ from echo_api import yandex_oauth as y
 from echo_api.models import Site
 from echo_api.yandex_api import (
     METRIKA_COUNTER,
+    METRIKA_GOALS,
     METRIKA_LANDING_LIMIT,
     METRIKA_MAX_VALUE,
     METRIKA_READING_DIMENSION,
@@ -89,6 +93,9 @@ _ETYPE_RE = re.compile(r"[a-z_]{1,40}")
 _METRIC_RE = re.compile(r"ym:s:(?:[A-Za-z]{1,60}|goal[0-9]{1,18}visits)")
 _TZ_RE = re.compile(r"[A-Za-z_]{2,20}/[A-Za-z_0-9+-]{2,30}")
 _SCHEMA_RE = re.compile(r"[A-Za-z_-]{1,24}")
+_KEY_RE = re.compile(r"[a-z_0-9]{1,40}")
+_ALL_RE = re.compile(r"all_[a-z]{1,20}")
+GOAL_KINDS = 20  # строк о видах целей, не больше
 
 
 class Step(NamedTuple):
@@ -212,8 +219,48 @@ def _counter_fields(data: dict, cid: int) -> tuple[tuple, bool, object]:
         ("pub_schema", schema),
         ("pub_options", options),
         ("perm", _word(counter.get("permission")) if counter.get("permission") is not None else "-"),
+        ("autogoals", "-" if "autogoals_enabled" not in counter else _flag(counter["autogoals_enabled"])),
     )
     return fields, same, enabled
+
+
+def _flag(value) -> str:
+    """Признак вместе с его видом: писать его придется в том же виде."""
+    return {"True": "true", "False": "false", "1": "1", "0": "0"}.get(str(value), "other")
+
+
+def _keys(items: list) -> str:
+    """Имена полей через «+»; строка вывода не длиннее 300 знаков."""
+    return "+".join(sorted({k for i in items if isinstance(i, dict) for k in i
+                            if isinstance(k, str) and _KEY_RE.fullmatch(k)}))[:200] or "-"
+
+
+def _condition(c: dict) -> str:
+    """Тип условия и вид его значения. Само значение показываем, только если это общее слово (all_messengers): имя формы
+    и адрес страницы это данные сайта."""
+    url = c.get("url")
+    return "%s=%s" % (_word(c.get("type")),
+                      url if isinstance(url, str) and _ALL_RE.fullmatch(url) else "set" if url else "empty")
+
+
+def _goal_results(label: str, status: int, data: dict) -> list[Result]:
+    """Строка о списке целей и по строке на каждый их вид."""
+    if status != 200:
+        return [Result(label, False, (("http", status), ("etype", _etype(data))))]
+    goals = data.get("goals")
+    if not isinstance(goals, list) or not all(isinstance(g, dict) for g in goals):
+        return [Result(label, False, (("http", status), ("shape", 0)))]
+    kinds, conditions = set(), []
+    for g in goals:
+        raw = g.get("conditions")
+        found = [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
+        conditions += found
+        shown = sorted({_condition(c) for c in found})[:4]
+        kinds.add((("type", _word(g.get("type"))), ("source", _word(g.get("goal_source"))),
+                   ("state", _word(g.get("status"))), ("cond", "+".join(shown) or "none")))
+    head = Result(label, True, (("http", status), ("goals", len(goals)), ("cond_keys", _keys(conditions)[:60]),
+                                ("keys", _keys(goals))))
+    return [head, *(Result("%s.%d" % (label, n), True, kind) for n, kind in enumerate(sorted(kinds)[:GOAL_KINDS], 1))]
 
 
 def _numbers(values, count: int):
@@ -319,11 +366,15 @@ def run_probe(api, token: str, counter: int, goal_ids, today: date, host: str, p
             content_on = enabled
         finish(label, ok, (("http", status), *fields))
 
+    def goals_probe(label):
+        status, data = _call(api, token, METRIKA_GOALS % counter, clock, deadline, pause)
+        results.extend(_goal_results(label, status, data))
+
     def skip(label, reason):
         results.append(Result(label, False, (("skipped", reason),)))
         done[label] = False
 
-    plan = [("m0", None), ("m1", {"field": "publisher_options"}), *((s.label, s) for s in STEPS)]
+    plan = [("m0", None), ("m1", {"field": "publisher_options"}), ("g0", None), *((s.label, s) for s in STEPS)]
     for label, spec in plan:
         if halted:
             skip(label, halted)
@@ -331,6 +382,9 @@ def run_probe(api, token: str, counter: int, goal_ids, today: date, host: str, p
         try:
             if label in ("m0", "m1"):
                 counter_probe(label, spec)
+                continue
+            if label == "g0":
+                goals_probe(label)
                 continue
             step = spec
             if step.content and content_on == 0:

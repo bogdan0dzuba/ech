@@ -50,15 +50,17 @@ class Tasks(unittest.TestCase):
             self.assertEqual(t["what"], ca.POST_FORMATS[t["format"]])
 
     def test_service_page_gets_no_post_where_selling_is_not_allowed(self):
-        """Страница услуги вся о продаже (docs/STRATEGY.md, раздел 5б): в Telegram о ней писать нечего."""
+        """Страница услуги или под отрасль вся о продаже (docs/STRATEGY.md, разделы 5а и 5б): в Telegram о ней писать нечего."""
         day = TODAY + dt.timedelta(days=1)
         for name, query in (("01-a", "Расчёт кухни"), ("02-b", "как выбрать кухню")):
             self.put(f"{day:%Y-%m}/{name}.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: {query}\n---\nТекст\n")
         self.put(f"{day:%Y-%m}/03-c.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: столы\nservice: Столы\n---\nТекст\n")
+        self.put(f"{day:%Y-%m}/04-d.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: кухни для кафе\nsegment: Кафе\n---\nТекст\n")
+        self.put(f"{day:%Y-%m}/05-e.md", f"---\ntitle: Т\ndate: {day}\nstatus: published\nprimary_query: уход за столом\nsegment: \n---\nТекст\n")
         self.put("topics/2026-12-20.json", json.dumps({"topics": [{"query": "расчет  кухни", "service": "Кухни"}, {"query": "как выбрать кухню"}]}))
         for n, broken in enumerate(("{", "[]", '{"topics": [1]}', '{"topics": null}')):
             self.put(f"topics/2026-12-2{n + 1}.json", broken)
-        self.assertEqual([(t["article"][-7:], t["channel"]) for t in self.tasks()], [("01-a.md", "vk"), ("02-b.md", "tg"), ("02-b.md", "vk"), ("03-c.md", "vk")])
+        self.assertEqual([(t["article"][-7:], t["channel"]) for t in self.tasks()], [("01-a.md", "vk"), ("02-b.md", "tg"), ("02-b.md", "vk"), ("03-c.md", "vk"), ("04-d.md", "vk"), ("05-e.md", "tg"), ("05-e.md", "vk")])
 
     def test_only_networks_of_the_brief(self):
         self.art("01-a")
@@ -143,22 +145,15 @@ class Tasks(unittest.TestCase):
         self.art("02-b", sp.SOON)
         self.assertTrue(sp.due(self.dir, TODAY))
 
-    def test_long_telegram_post_only_when_dzen_takes_it(self):
+    def test_old_long_post_mark_is_ignored(self):
         self.art("01-a")
-        for pages, tg in [(None, [200, 1000]), ("# url\n", [200, 1000]), (sp.LONG_MARK + "\n# url\n", [1800, 2900]),
-                          ("# new_articles=index_share_hold\n" + sp.LONG_MARK + "\n# url\n", [1800, 2900])]:
-            if pages:
-                self.put("site-pages.tsv", pages)
-            self.assertEqual({t["channel"]: t["length"] for t in self.tasks()}, {"tg": tg, "vk": [200, 1500]}, pages)
+        self.put("site-pages.tsv", "# post_long=tg\n# url\n")  # строка прежнего сервера
+        self.assertEqual({t["channel"]: t["length"] for t in self.tasks()}, {"tg": [200, 1000], "vk": [200, 1500]})
 
     def test_task_says_where_the_post_sells(self):
         self.brief("tg, vk")
         self.art("01-a")
         self.assertEqual({t["channel"]: t["sells"] for t in self.tasks()}, {"tg": False, "vk": True})
-
-    def test_mark_is_the_one_the_server_writes(self):
-        src = (Path(__file__).parent.parent / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
-        self.assertIn(f'LONG_MARK = "{sp.LONG_MARK}"', src)
 
     def test_broken_date_is_skipped(self):
         self.put("2026-12/01-a.md", "---\ntitle: Т\ndate: завтра\nstatus: published\n---\nТекст\n")

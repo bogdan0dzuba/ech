@@ -5,7 +5,8 @@ import type { PublisherGuard } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
 import { useAlive } from "../ui/useAlive";
 import { fmtDateTime } from "./aiKeysModel";
-import { CHANGED, confirmText, formError, GUIDE_URL, holdErrorText, IMPORTS, isGap, NOTE_MAX, NOT_READY, reasonText } from "./holdModel";
+import { CHANGED, confirmText, formError, GUIDE_URL, holdErrorText, holdFailText, holdLead, IMPORTS, isGap, NOTE_MAX, NOT_READY, reasonText } from "./holdModel";
+import { HoldAgain } from "./HoldAgain";
 import { ActionError } from "./Totp";
 
 function Guide({ children }: { children: string }) {
@@ -16,9 +17,9 @@ const other = (a: PublisherGuard, b: PublisherGuard) => a.hold_since !== b.hold_
 
 /**
  * «Отправка остановлена» (Issue #2126): запрет публикатора после простоя или восстановления базы и его снятие.
- * Виден, только пока запрет действует. Можно ли снять, решает сервер. version: «Обновить» страницы перечитывает и блок.
+ * Пока запрета нет, на его месте кнопка включения (Issue #2176). Можно ли снять, решает сервер. version: «Обновить» страницы перечитывает и блок.
  */
-export default function SendingHold({ version, onReleased }: { version: number; onReleased: () => void }) {
+export default function SendingHold({ version, onChanged }: { version: number; onChanged: () => void }) {
   const api = useApi();
   const alive = useAlive();
   const [guard, setGuard] = useState<PublisherGuard | null>(null);
@@ -28,6 +29,7 @@ export default function SendingHold({ version, onReleased }: { version: number; 
   const [confirmed, setConfirmed] = useState(false);
   const [withoutExt, setWithoutExt] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [holding, setHolding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const shown = useRef<PublisherGuard | null>(null);
@@ -49,8 +51,8 @@ export default function SendingHold({ version, onReleased }: { version: number; 
     toast(text);
     setNote("");
     setError(null);
-    onReleased();
-  }, [onReleased]);
+    onChanged();
+  }, [onChanged]);
 
   const read = useCallback(async () => {
     const turn = ++last.current;
@@ -62,17 +64,18 @@ export default function SendingHold({ version, onReleased }: { version: number; 
       const was = shown.current;
       show(next);
       if (was?.held && !next.held) gone("Запрет уже снят");
+      if (was && !was.held && next.held) onChanged(); // включился, пока экран открыт: итоги ниже уже не те
     } catch (e) {
       if (alive.current && turn === last.current) setFailed(holdErrorText(e));
     } finally {
       if (alive.current && turn === last.current) setReading(false);
     }
-  }, [api, alive, show, gone]);
+  }, [api, alive, show, gone, onChanged]);
   useEffect(() => void read(), [read, version]);
 
   async function release(ev: FormEvent) {
     ev.preventDefault();
-    if (!guard || saving) return;
+    if (!guard || saving || holding) return;
     const wrong = formError(note, confirmed);
     setError(wrong);
     if (wrong) return;
@@ -102,12 +105,40 @@ export default function SendingHold({ version, onReleased }: { version: number; 
     }
   }
 
-  if (failed && !guard?.held) return <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read()}>Повторить</button></Banner>;
-  if (!guard?.held) return null;
+  /** Включить запрет, в том числе поверх действующего: сервер начнет его заново. */
+  async function hold(windowFrom: string): Promise<string | null> {
+    setHolding(true);
+    setReading(false);
+    last.current += 1;
+    try {
+      const next = await api.holdPublisherGuard({ window_from: windowFrom });
+      if (!alive.current) return null;
+      last.current += 1; // чтение, начатое до включения, «запрета нет» не вернет
+      setReading(false);
+      setFailed(null);
+      setNote("");
+      setError(null);
+      show(next);
+      toast("Запрет включен, отправка стоит");
+      onChanged();
+      return null;
+    } catch (e) {
+      if (alive.current) void read(); // ответ мог потеряться уже после включения
+      return holdFailText(e);
+    } finally {
+      if (alive.current) setHolding(false);
+    }
+  }
+
+  const unread = failed && !guard?.held && <Banner kind="crit">Не удалось узнать, стоит ли отправка: {failed} <button type="button" className="btn sm" disabled={reading} onClick={() => void read()}>Повторить</button></Banner>;
+  if (!guard) return unread || null;
+  const again = <HoldAgain lead={holdLead(guard)} held={guard.hold_since !== null} busy={saving || holding || reading} onHold={hold} />;
+  // сбой чтения форму не убирает: набранное и отказ остаются на экране
+  if (!guard.held) return <>{unread}<section className="card stack" aria-label="После восстановления базы">{again}</section></>;
 
   const skipExt = guard.missing_imports.includes("ext") && guard.imports.ext === null;
   const missing = guard.missing_imports.filter((x) => !(x === "ext" && skipExt && withoutExt));
-  const busy = saving || reading;
+  const busy = saving || holding || reading;
   return (
     <section className="card stack" id="hold" aria-label="Отправка остановлена">
       <div className="panel-title">
@@ -116,7 +147,7 @@ export default function SendingHold({ version, onReleased }: { version: number; 
       </div>
       <p>{reasonText(guard.hold_reason)} Стоят статьи, отчеты и письма клиентам, настройка и правка сайтов.</p>
       {failed && <Banner kind="crit">Состояние не обновилось: {failed}</Banner>}
-      {guard.hold_since === null ? <p>{NOT_READY}</p> : (
+      {guard.hold_since === null ? <><p>{NOT_READY}</p>{again}</> : (
         <>
           <dl className="kv">
             <dt>Остановлена</dt><dd>{fmtDateTime(guard.hold_since)}</dd>
@@ -125,8 +156,9 @@ export default function SendingHold({ version, onReleased }: { version: number; 
             {guard.unknown_needs_human > 0 && <><dt>Ждут решения</dt><dd><Link to="/admin/clients#decisions">{guard.unknown_needs_human}</Link></dd></>}
           </dl>
           <h3>1. Проверьте</h3>
+          {again}
           {isGap(guard)
-            ? <p>Если сервер откатывали к снимку или базу восстанавливали из копии, здесь не снимайте: сначала включите запрет заново, иначе посты могут выйти второй раз. <Guide>Как это сделать</Guide></p>
+            ? <p>Сервер просто стоял? Переходите к шагу 2. <Guide>Подробности в инструкции</Guide></p>
             : <p>Посты за это время, отозванные доступы, паузы, удаления и решения клиентов: <Guide>весь список в инструкции</Guide>. После снятия статьи на согласовании сами не принимаются, их решает клиент.</p>}
           <h3>2. Загрузите статьи заново</h3>
           <ul>

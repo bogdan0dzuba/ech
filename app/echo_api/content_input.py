@@ -8,8 +8,6 @@
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
                    HOLD_MARK, пока новые статьи стоят по индексу Google (page_watch_gate): новое не пишется;
-                   следом LONG_MARK, если назван канал в Дзене, ленту сайта он еще не принял и включены анонсы в
-                   Telegram: пост туда развернутый
                    следом FORMATS_MARK, какие форматы постов для соцсетей брать чаще и реже (post_results), без чисел
                    затем article_traits.MARK, какие статьи у клиента работают лучше и хуже (article_review.works),
                    и FOUND_MARK, страницы, которые люди уже находят в поиске (article_review.found_pages): адреса из
@@ -65,7 +63,6 @@ from echo_api import (
     access,
     article_review,
     client_slug,
-    dzen_setup,
     page_improve,
     page_trials,
     page_watch_gate,
@@ -82,7 +79,6 @@ from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
 from echo_api.models import BriefExport, Client, PlatformAuditLog, now
-from echo_api.publishing import crosspost
 
 log = logging.getLogger("echo_api.content_input")
 
@@ -271,12 +267,9 @@ def _learned(db: Session, client_id, read, code: str, counts: Counter):
 
 
 def _pages_text(db: Session, client: Client, pages: list, counts: Counter) -> str:
-    # Дзен повторяет посты Telegram, пока не принял ленту статей
-    long_posts = (client.dzen_url is not None and crosspost.enabled(db, client.id, "tg")
-                  and not dzen_setup.accepted(db, client))
     at = now()
     hold = page_watch_gate.blocked(db, client.id, at)
-    return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold, long_posts,
+    return gen.site_pages_tsv(pages, brief_mod.client_words(db, client.id), hold,
                              post_results.standings(db, client.id, at), page_trials.running(db, client.id) is not None,
                              _learned(db, client.id, article_review.found_pages, "found_error", counts),
                              _learned(db, client.id, article_review.works, "works_error", counts),

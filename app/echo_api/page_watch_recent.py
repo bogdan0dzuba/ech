@@ -21,7 +21,7 @@ from echo_api import blog as client_blog
 from echo_api import page_merge
 from echo_api.article_results import MIN_AGE_DAYS, site_pages
 from echo_api.google_api import gsc_matches
-from echo_api.models import ClientBlog, PageMergeItem, PageWatch, PageWatchPage, Site
+from echo_api.models import Article, ClientBlog, PageMergeItem, PageWatch, PageWatchPage, Publication, Site
 from echo_api.page_watch_gate import STUCK_BUCKETS
 from echo_api.publishing.page_links import page_id
 from echo_api.webmaster_collect import url_key
@@ -29,6 +29,7 @@ from echo_api.yandex_api import host_of
 
 ARTICLES = 10
 RESUME = 4  # статей не в индексе, с которыми выпуск возобновляется: на одну меньше половины, чтобы не дребезжал
+REASONS = {"not_crawled": "not_crawled", "crawled_not_indexed": "google_not_taken"}  # коды причин, как в очереди
 FRESH = timedelta(days=7)  # состояние старше не считается, как и в доле (page_watch.FRESH)
 
 
@@ -101,13 +102,33 @@ def urls(db: Session, client_id, at: datetime) -> list[str]:
             if url_key(url) in keys] if keys else []
 
 
-def look(db: Session, client_id, at: datetime) -> Recent:
-    """Только чтение и только этот клиент."""
+def _states(db: Session, client_id, at: datetime) -> dict[str, str | None]:
+    """{адрес статьи окна: свежее состояние у Google}, новые первыми. None: не знаем."""
     keys = _window(db, client_id, at)
     states = {url_key(url): bucket for url, bucket in db.execute(select(PageWatchPage.url, PageWatchPage.bucket).where(
         PageWatchPage.client_id == client_id, PageWatchPage.inspected_at >= at - FRESH))} if keys else {}
-    found = [states.get(key) for key in keys]
-    return Recent(len(keys), sum(1 for b in found if b in STUCK_BUCKETS), found.count("indexed"))
+    return {url: states.get(key) for key, url in keys.items()}
+
+
+def look(db: Session, client_id, at: datetime) -> Recent:
+    """Только чтение и только этот клиент."""
+    found = list(_states(db, client_id, at).values())
+    return Recent(len(found), sum(1 for b in found if b in STUCK_BUCKETS), found.count("indexed"))
+
+
+def stuck_articles(db: Session, client_id, at: datetime) -> tuple[list[dict], str | None]:
+    """Статьи окна, которых Google не взял, новые первыми, и где они: site, blog (блог на поддомене) или both. Ни одной
+    не знаем (состояния стерты или устарели): где все статьи окна. Окно пустое: None."""
+    states = _states(db, client_id, at)
+    site_host = host_of(db.scalar(select(Site.url).where(Site.client_id == client_id)) or "")
+    stuck = {url: bucket for url, bucket in states.items() if bucket in STUCK_BUCKETS}
+    titles = {url: title for url, title in db.execute(
+        select(Publication.url, Article.title).join(Article, Article.id == Publication.article_id).where(
+            Publication.client_id == client_id, Publication.url.in_(stuck)))}
+    places = {"site" if host_of(url) == site_host else "blog" for url in stuck or states}
+    return [{"url": url, "title": titles.get(url), "blog": host_of(url) != site_host,
+             "reason": REASONS[bucket]} for url, bucket in stuck.items()], (
+        "both" if len(places) > 1 else places.pop() if places else None)
 
 
 def decide(row: PageWatch, got: Recent) -> bool:

@@ -7,8 +7,8 @@
 
 Печатает JSON: на каждую пару «статья и сеть» файл статьи, файл поста, назначенный формат, запасные, длину и sells: продает ли пост услугу. Берутся вышедшие в
 main статьи клиента с датой от завтрашнего дня на AHEAD дней вперед, у которых поста этой сети еще нет, и только сети из
-строки `channels:` облачного брифа. К странице услуги (docs/STRATEGY.md, раздел 5б) поста в сети без рекламы нет: весь ее
-текст о продаже. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
+строки `channels:` облачного брифа. К странице под отрасль (поле segment) или услуги (docs/STRATEGY.md, разделы 5а и 5б) поста
+в сети без рекламы нет: весь ее текст о продаже. У одной статьи в разных сетях форматы различаются. Внутри сети форматы чередуются
 поровну, пока сервер не сделал вывода по откликам (первые строки site-pages.tsv, POSTS_MARK): формат с пометкой more
 берется с весом 3 (примерно каждый второй пост), less 0,5. Совсем ни один не выпадает: иначе нечем было бы проверить, не изменился ли вывод.
 Сам пост пишет автор, проверяет его check_articles.py. Сеть, база и модели не вызываются. Зависимость: snowballstemmer.
@@ -24,8 +24,6 @@ from pathlib import Path
 import check_articles as ca
 
 NETWORKS = ("tg", "vk")  # сети, куда сервер отправляет пост сам (crosspost.CHANNELS)
-# сервер пишет эту строку в site-pages.tsv, когда посты Telegram клиента забирает Дзен (generation_input.LONG_MARK)
-LONG_MARK = ca.LONG_MARK
 AHEAD = 10  # писать на столько дней вперед: раньше незачем, статья еще может измениться
 SOON = 3  # ближайшая статья без поста выходит не позже: пора писать всю пачку сразу, а не по одному посту в день
 
@@ -57,12 +55,6 @@ def _day(doc) -> dt.date | None:
         return None
 
 
-def long_telegram(cdir: Path) -> bool:
-    """Пост Telegram нужен развернутый: его же возьмет Дзен."""
-    pages = cdir / "site-pages.tsv"
-    return pages.is_file() and LONG_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()
-
-
 def _query(text) -> str:
     return " ".join(text.lower().replace("ё", "е").split()) if isinstance(text, str) else ""
 
@@ -91,11 +83,11 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
     weight = standings(cdir)
     ready = [(day, a) for a in client.articles if a.meta.get("status") == "published" and (day := _day(a)) is not None
              and today < day <= today + dt.timedelta(days=ahead)]
-    long_tg, out = long_telegram(cdir), []
+    out = []
     sells, services = ca.promo_module().SELLS, service_queries(cdir)
     for day, art in sorted(ready, key=lambda x: (x[0], x[1].rel)):
         month, taken = art.path.parent.name, set()
-        offer = bool(art.meta.get("service")) or _query(art.meta.get("primary_query")) in services
+        offer = bool(art.meta.get("segment") or art.meta.get("service")) or _query(art.meta.get("primary_query")) in services
         for net in networks:
             if offer and net not in sells:
                 continue
@@ -112,7 +104,7 @@ def open_tasks(cdir: Path, today: dt.date, ahead: int = AHEAD) -> list:
             out.append({"article": f"{month}/{art.path.name}", "file": f"{month}/channels/{art.path.stem}.{net}.md",
                         "date": day.isoformat(), "channel": net, "format": order[0], "what": ca.POST_FORMATS[order[0]],
                         "sells": net in sells,  # рассказать об услуге компании, без призыва
-                        "length": list(ca.LONG_POST) if long_tg and net == "tg" else [ca.CHANNEL_MIN, ca.CHANNEL_LIMITS[net]],
+                        "length": [ca.CHANNEL_MIN, ca.CHANNEL_LIMITS[net]],
                         "spare": order[1:]})
     return out
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleCheck, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleCheck, normalizeGoogleDiscover, normalizeLeadGoals, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
@@ -13,6 +13,11 @@ describe("боевой клиент API", () => {
     const row = { key: "telegram", state: "on", name: "Новости", kind: null, checked_at: null, checked: null, note: null, optional: false };
     const got = normalizeSiteConnections({ items: [{ ...row, url: "https://t.me/news", autopost: false }, { ...row, url: "javascript:alert(1)", autopost: "да" }, row] });
     expect(got.map((c) => [c.url, c.autopost])).toEqual([["https://t.me/news", false], [null, null], [null, null]]);
+  });
+
+  it("цели-заявки: выбор сервера отмечен, сервер без этого поля считается выбором человека", () => {
+    const raw = { counter_id: "777", goals: [], missing: ["8"], max: 19 };
+    expect([{ ...raw, auto: true }, { ...raw, auto: "да" }, raw].map((r) => normalizeLeadGoals(r).auto)).toEqual([true, false, false]);
   });
 
   it("санкции Google: адреса только Search Console и только оба, отметка с датой, чужое не пропускаем", async () => {

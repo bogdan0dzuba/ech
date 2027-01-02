@@ -95,6 +95,14 @@ def test_silent_channel_is_named_and_not_taken_for_few_publications(telegram, vk
     assert said["note"] is None and said["text"].count("ВКонтакте") == lost.count("ВКонтакте") + bool(articles and "ВКонтакте" not in lost)
 
 
+@pytest.mark.parametrize("whole,read_all,part", [(False, False, True), (False, True, False), (True, True, False)])
+def test_cut_crawl_says_that_not_every_page_was_read(whole, read_all, part):
+    articles = {"d30": 1, "d90": 1, "last": "2026-12-20", "dated": 1, "whole": whole, "read_all": read_all}
+    said = audit_publications.brief({"articles": articles, "telegram": {"status": "none"}, "vk": {"status": "none"}}, False)
+    assert said["title"] == ("Мы увидели не все ваши публикации" if part else "Мы нашли немного ваших публикаций")
+    assert ("прочитали не все страницы сайта" in said["text"]) == part
+
+
 def test_closed_site_keeps_the_plain_report(words):
     data = {"checks": [{"id": "robots", "group": "site", "title": "Robots", "status": "no_data", "summary": "Нет данных", "detail": "", "fix": None}],
             "totals": {"checks": 1, "ok": 0, "problems": 0, "no_data": 1, "hidden": 0}}

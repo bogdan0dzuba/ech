@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../../api/context";
-import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch } from "../../api/types";
+import type { PageEditItem, PageEditState, PageTaskDone, PageTaskKind, PageWatch, StuckPlace } from "../../api/types";
 import { useSessionOptional, useSiteOff } from "../../auth/session";
 import { errorText } from "../../errors";
 import { decides, isOwner, isTeam } from "../../roles";
@@ -63,12 +63,20 @@ export function pageWorks(decided: PageTaskDone[], edits: PageEditItem[], visits
 /** Сервер отдает последние 30 правок (LIST_LIMIT в app/echo_api/page_edit.py): при полном списке часть сделанного могла не попасть. */
 const EDIT_LIMIT = 30;
 
+/** Последние статьи, которых нет в Google. «Улучшаем» говорим только о статьях самого сайта: вышедшее в блоге на поддомене не правим. */
+const RECENT: Record<StuckPlace | "none", string> = {
+  site: "Google пока не берет больше половины последних статей, поэтому сначала улучшаем их.",
+  blog: "Google пока не берет многие из последних статей блога.",
+  both: "Google пока не берет больше половины последних статей сайта и блога. Те, что на самом сайте, сначала улучшаем.",
+  none: "Google пока не берет больше половины последних статей.",
+};
+
 /** Почему новые статьи стоят: словами, без обещания, что пауза снимется сама, когда проверка выключена. */
 function pauseText(w: PageWatch): string {
   if (!w.enabled && w.starts_itself && !w.not_ready) return "Новые статьи на паузе: стоит запрет на выпуск. Проверка страниц включится сама в ближайшие сутки, тогда решим заново.";
   if (!w.enabled) return "Новые статьи на паузе: стоит запрет на выпуск, а проверка страниц выключена, поэтому сама пауза не снимется.";
   const need = `Выпускаем, когда в Google есть не меньше ${w.gate.min_share}% страниц сайта`;
-  if (w.gate.by.includes("recent")) return `Новые статьи на паузе: Google пока не берет больше половины последних статей, поэтому сначала улучшаем их. ${w.gate.by.length > 1 ? `${need} и последние статьи он берет` : "Продолжим, когда Google их возьмет"}.`;
+  if (w.gate.by.includes("recent")) return `Новые статьи на паузе: ${RECENT[w.gate.place ?? "none"]} ${w.gate.by.length > 1 ? `${need} и последние статьи он берет` : "Продолжим, когда Google их возьмет"}.`;
   if (w.gate.auto === "held") return `Новые статьи на паузе: Google пока не берет многие страницы сайта, поэтому сначала улучшаем их. ${need}.`;
   if (w.gate.reason === "low") return `Новые статьи на паузе. ${need}, по последней проверке меньше.`;
   // причины нет: доля была достаточной, но проверка устарела (например, Google просит подключить доступ заново)
@@ -144,7 +152,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           {yandex !== null && <div className="an-tile"><div className="small muted">Страниц сайта в Яндексе</div><div className="an-val">{fmtValue(yandex)}</div></div>}
         </div>
       )}
-      {!off && w.enabled && !google && !w.not_ready && <p className="small muted">Сколько страниц сайта есть в Google, покажем после первой проверки.</p>}
+      {!off && w.enabled && !google && !w.not_ready && <p className="small muted">{w.total === null && w.run.at ? "Сколько страниц сайта есть в Google, пока не знаем: карту сайта прочитать не удалось. Пробуем раз в сутки." : "Сколько страниц сайта есть в Google, покажем после первой проверки."}</p>}
       {!off && w.enabled && w.not_ready && (
         <p className="small" role="status" data-role="not-ready">
           Проверка страниц стоит{google && ", числа прежние"}. {own(NOT_READY[w.not_ready] ?? "Проверка пока недоступна.")} <ConnectLink />

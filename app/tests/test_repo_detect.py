@@ -293,6 +293,21 @@ def test_push_workflows_unparsed(text):
     ("*-b*", "a-c-b", True), ("***", "a/b", True), ("*/**", "a/b/c", True), ("*/**", "a", False),
     ("a.c", "abc", False), ("[a-c]x", "bx", True), ("*+", "main", True),
     ("*main", "main", True), ("*****main", "main", True),
+    # `?` это «ноль или один предыдущий знак», а не «любой знак» (Issue #2156)
+    ("*.jsx?", "page.js", True), ("*.jsx?", "page.jsx", True), ("*.jsx?", "page.jsxx", False),
+    ("*.jsx?", "page.jsy", False),
+    ("a?b?", "", True), ("a?b?*", "zz", True), ("[ab]?c", "c", True), ("[ab]?c", "abc", False),
+    ("*+", "", True), ("a+?", "", True), ("a+?", "aa", True),
+    # `**/` подходит и без папки; примеры из шпаргалки GitHub по шаблонам
+    ("**/README.md", "README.md", True), ("**/README.md", "js/README.md", True), ("**/README.md", "aREADME.md", False),
+    ("docs/**/*.md", "docs/README.md", True), ("docs/**/*.md", "docs/a/markdown/file.md", True),
+    ("docs/**/*.md", "docsREADME.md", False),
+    ("**/docs/**", "docs/hello.md", True), ("**/docs/**", "space/docs/plan/space.doc", True),
+    ("**/docs/**", "mydocs/a.md", False),
+    ("**/*src/**", "a/src/app.js", True), ("**/*src/**", "my-src/code/js/app.js", True),
+    ("**/*-post.md", "my-post.md", True), ("**/migrate-*.sql", "db/sept/migrate-v1.sql", True),
+    ("**/**/a", "a", True), ("**/**/a", "b/c/a", True), ("docs/*", "docs/a/b.md", False),
+    ("**.js", "src/js/app.js", True), ("docs**/a.md", "docsa.md", False),
 ])
 def test_filter_patterns(pattern, value, fits):
     assert _filter_hit([pattern], value) is fits
@@ -302,6 +317,8 @@ def test_filter_patterns(pattern, value, fits):
     "on:\n  push:\n    branches:\n" + "      - '%s!'\n" % ("**e" * 60) * 1400,
     "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 60) * 100,
     "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**?" * 6600),
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("a?" * 9900),
+    "on:\n  push:\n    branches:\n" + "      - '%s'\n" % ("**/a?" * 3900),
     "on:\n  push:\n    branches: [\n" + "      '\n" * 30_000,
     "on:\n  push:\n    branches: [" + '"\\' * 300 + "\n" + "      a\n" * 30_000,
     "on:\n  push:\n    branches: [" + '"\\' * 100_000 + "\n",
@@ -309,6 +326,12 @@ def test_filter_patterns(pattern, value, fits):
 def test_odd_workflow_does_not_hold_the_server(text):
     began = time.process_time()
     push_workflows({"%d.yml" % n: text for n in range(3)}, "b/%s" % ("azертy" * 40), "content/blog/x.md", [])
+    assert time.process_time() - began < 3
+
+
+def test_long_chain_of_optional_signs_is_read_fast():
+    began = time.process_time()
+    assert repo_detect.glob_hit("a?" * 9_900, "a" * 250) and not repo_detect.glob_hit("a?" * 9_900, "a" * 250 + "b")
     assert time.process_time() - began < 3
 
 

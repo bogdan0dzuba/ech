@@ -38,6 +38,10 @@ def young(cid, db):  # noqa: F811
     return cid
 
 
+def title(db, path):
+    return db.scalar(select(Article.title).where(Article.slug == path.strip("/")))
+
+
 def check(db, client_id, ggw, bad, answer=UNKNOWN, extra=(), good=30, **more):  # noqa: F811
     """Проход, где у Google нет первых bad статей. good прочих страниц в индексе держат долю выше порога."""
     db.execute(text("UPDATE page_watch_page SET inspected_at = inspected_at - interval '1 day'"))
@@ -57,6 +61,8 @@ def test_release_stops_on_six_of_ten_and_resumes_by_itself(young, db, ggw, web):
     view = web.get("/api/site/page-watch").json()["gate"]
     assert (view["hold_new"], view["auto"], view["by"], view["stuck"], view["blocked"]) == (
         True, "held", ["recent"], 6, True)
+    assert view["place"] == "site" and view["articles"] == [
+        {"url": SITE + p, "title": title(db, p), "blog": False, "reason": "google_not_taken"} for p in TEN[:6]]
     assert db.scalars(select(AuditLog.detail).where(AuditLog.action == "page_watch.auto_hold")).all() == [
         {"rule": "recent"}]
     assert check(db, young, ggw, 5).recent_state == "held"  # запас: одна статья у границы выпуск не дергает
@@ -120,7 +126,8 @@ def test_nine_articles_are_not_enough(young, db, ggw):  # noqa: F811
 def test_owner_resumes_and_no_rule_stops_until_it_let_go(young, db, ggw, web):  # noqa: F811
     check(db, young, ggw, 6)
     view = save(web, False)
-    assert (view["hold_new"], view["auto"], view["by"], view["stuck"]) == (False, "released", [], None)
+    assert (view["hold_new"], view["auto"], view["by"], view["stuck"], view["articles"], view["place"]) == (
+        False, "released", [], None, [], None)
     assert row(db, young).released_at and not gate.blocked(db, young, now())
     r = check(db, young, ggw, 8)
     assert (r.recent_state, r.auto_state) == ("released", None) and not gate.blocked(db, young, now())
@@ -335,7 +342,9 @@ def test_blog_on_subdomain_stops_and_resumes(blogger, db, ggw, web):  # noqa: F8
     # доля, очередь работы и причины это страницы самого сайта: статьи блога их не меняют
     assert (r.total, r.checked, r.indexed, r.gate_state, r.run_status) == (31, 31, 31, "open", "ok")
     view = web.get("/api/site/page-watch").json()
-    assert (view["gate"]["by"], view["gate"]["stuck"]) == (["recent"], 6)
+    assert (view["gate"]["by"], view["gate"]["stuck"], view["gate"]["place"]) == (["recent"], 6, "blog")
+    assert view["gate"]["articles"] == [
+        {"url": BLOG + p, "title": title(db, p), "blog": True, "reason": "not_crawled"} for p in TEN[:6]]
     assert [g["count"] for g in view["groups"]] == [0] * len(view["groups"]) and known(db, blogger) == {}
     assert sp._whole_map(db, blogger)
     assert blog_pass(db, blogger, ggw, 5)[0].recent_state == "held"
@@ -437,3 +446,77 @@ def test_neighbour_blog_does_not_count(blogger, db, ggw):  # noqa: F811
     blog_pass(db, blogger, ggw, 6)
     assert recent.look(db, other, now()) == (0, 0, 0) and recent.blog_urls(
         db, other, "sc-domain:example.ru", now()) == set()
+    aid = article(db, other, "/chuzhaya/", 14, BLOG)
+    db.execute(update(Article).where(Article.id == aid).values(title="Чужая статья"))
+    db.execute(text("UPDATE publication SET url = :url WHERE article_id = :id"), {"url": BLOG + "/st-0/", "id": aid})
+    db.commit()
+    assert recent.stuck_articles(db, other, now())[0] == []
+    assert recent.stuck_articles(db, blogger, now())[0][0]["title"] == title(db, "/st-0/") != "Чужая статья"
+
+
+def places(db, client_id):
+    got, place = recent.stuck_articles(db, client_id, now())
+    return len(got), place
+
+
+def test_place_of_stuck_articles(blogger, db, ggw):  # noqa: F811
+    """Где не взятые статьи. Ни одной не знаем: где все статьи окна; окна нет: не знаем и этого."""
+    blog_pass(db, blogger, ggw, 6)
+    article(db, blogger, "/p0/", 14)  # статья сайта взята: не взятые только в блоге
+    assert places(db, blogger) == (6, "blog")
+    db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/p0/").values(bucket="crawled_not_indexed"))
+    db.commit()
+    assert places(db, blogger) == (7, "both")
+    db.execute(update(PageWatchPage).where(PageWatchPage.url.startswith(BLOG)).values(bucket="indexed"))
+    db.commit()
+    assert places(db, blogger) == (1, "site")
+    db.execute(update(PageWatchPage).values(inspected_at=now() - timedelta(days=8)))
+    db.commit()
+    assert places(db, blogger) == (0, "both")
+    db.execute(update(Article).values(withdrawn_at=now()))
+    db.commit()
+    assert places(db, blogger) == (0, None)
+
+
+def test_team_is_not_told_to_rewrite_the_blog(blogger, db, ggw):  # noqa: F811
+    db.execute(update(Client).where(Client.id == blogger).values(internal=True))
+    db.commit()
+    blog_pass(db, blogger, ggw, 6)
+    said = str(scan_text())
+    assert "страниц 6. Это статьи блога, их не правим: поставить на них ссылки с сайта. Возобновим" in said
+    assert "Улучшить" not in said and "Возобновим сами, когда Google их возьмет." in said
+    article(db, blogger, "/p0/", 14)
+    db.execute(update(PageWatchPage).where(PageWatchPage.url == SITE + "/p0/").values(bucket="not_crawled"))
+    db.commit()
+    assert "страниц 7. Те, что на сайте, улучшить. Статьи блога не правим: поставить" in str(scan_text())
+
+
+def test_blog_of_the_former_subdomain_does_not_count(blogger, db, ggw):  # noqa: F811
+    """Сайт переехал на другой поддомен того же домена, ресурс Google прежний: блог остался от прежнего адреса."""
+    db.execute(update(Site).where(Site.client_id == blogger).values(url="https://shop.example.ru"))
+    db.commit()
+    assert recent.look(db, blogger, now()) == (0, 0, 0)
+    assert recent.blog_urls(db, blogger, "sc-domain:example.ru", now()) == set()
+
+
+def test_blog_urls_hold_only_the_blog(blogger, db, ggw):  # noqa: F811
+    """Статья сайта, которой нет в его карте, в проверку вместе с блогом не попадает."""
+    article(db, blogger, "/net-v-karte/", 14)
+    _, api = blog_pass(db, blogger, ggw, 0)
+    assert SITE + "/net-v-karte/" not in api.asked and sum(u.startswith(BLOG) for u in api.asked) == 9
+
+
+def test_too_long_blog_address_is_skipped(blogger, db, ggw):  # noqa: F811
+    from echo_api.page_watch import MAX_URL
+
+    def size(n):  # в байтах: столбец publication.url считает знаки, поэтому длиннее бывает только кириллица
+        rest = n - len(BLOG) - 2
+        return BLOG + "/" + "я" * (rest // 2) + "a" * (rest % 2) + "/"
+
+    for path, n in (("st-0", MAX_URL), ("st-1", MAX_URL + 1)):
+        db.execute(text("UPDATE publication SET url = :new WHERE url = :old"),
+                   {"new": size(n), "old": "%s/%s/" % (BLOG, path)})
+    db.commit()
+    _, api = blog_pass(db, blogger, ggw, 0)
+    assert size(MAX_URL) in api.asked and size(MAX_URL + 1) not in api.asked
+    assert recent.look(db, blogger, now()) == (10, 0, 9)

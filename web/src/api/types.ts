@@ -88,11 +88,12 @@ export interface LeadGoal {
   type: string;
   chosen: boolean;
 }
-/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. max: предел выбора. */
+/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. auto: их выбрал сервер. max: предел выбора. */
 export interface LeadGoalsList {
   counter_id: string;
   goals: LeadGoal[];
   missing: string[];
+  auto: boolean;
   max: number;
 }
 
@@ -3740,6 +3741,10 @@ export interface SearchProblem {
   /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
   links?: { page: string; to: string[] }[];
 }
+/** Последняя статья, которую Google не взял; blog: вышла в блоге на поддомене, такие Echo AI не правит. */
+export interface StuckArticle { url: string; title: string | null; blog: boolean; reason: string }
+/** Где статьи, из-за которых стоит выпуск. null: не знаем. */
+export type StuckPlace = "site" | "blog" | "both";
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
   enabled: boolean;
@@ -3755,7 +3760,7 @@ export interface PageWatch {
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
   /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
-  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; min_share: number; blocked: boolean; reason: string | null };
+  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; articles: StuckArticle[]; place: StuckPlace | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
@@ -5551,6 +5556,8 @@ export interface Api {
   getEngineState(): Promise<EngineState>;
   /** GET /api/admin/publisher/guard: действует ли запрет отправки, только super_admin. */
   getPublisherGuard(): Promise<PublisherGuard>;
+  /** POST .../guard/hold: включить запрет, даже если он уже действует. window_from: время копии. 400 bad_window: оно в будущем. */
+  holdPublisherGuard(input: { window_from: string }): Promise<PublisherGuard>;
   /** POST .../guard/release: снять запрет. 400: `detail` это код отказа; 409 not_held: уже снят. */
   releasePublisherGuard(input: { note: string; confirmed: boolean; without_ext: boolean }): Promise<PublisherGuard>;
   /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */

@@ -156,11 +156,44 @@ describe("Страницы в поиске", () => {
     expect(soon.textContent).not.toContain("не возобновится");
   });
 
+  it("выпуск стоит из-за блога на поддомене: какие статьи не взяты и что с ними делать", async () => {
+    const w = demoPageWatch(true, on);
+    const a = (url: string, blog: boolean, over: object = {}) => ({ url, title: null, blog, reason: "not_crawled", ...over });
+    const gate = { ...w.gate, auto: "held" as const, by: ["recent" as const], stuck: 2, place: "blog" as const, articles: [a("https://blog.example.ru/fasady/", true, { title: "Фасады кухни" }), a("https://blog.example.ru/petli/", true, { reason: "google_not_taken" })] };
+    show({ ...w, gate });
+    const box = (await screen.findByText(/Какие статьи Google не взял/)).closest("details")!;
+    expect(box.textContent).toContain("(2)");
+    expect(within(box).getByRole("link", { name: "Фасады кухни" }).getAttribute("href")).toBe("https://blog.example.ru/fasady/");
+    expect(within(box).getByRole("link", { name: "/petli/" }).parentElement!.textContent).toContain("blog.example.ru: Google прочитал и не взял");
+    expect(box.textContent).toContain("Помогут ссылки на них с сайта");
+    document.body.innerHTML = "";
+    show({ ...w, gate: { ...gate, place: "site", articles: [a("https://example.ru/blog/fasady/", false)] } });
+    const own = (await screen.findByText(/Какие статьи Google не взял/)).closest("details")!;
+    expect(own.textContent).not.toMatch(/поддомен|example\.ru/);
+    document.body.innerHTML = "";
+    show({ ...w, gate: { ...gate, articles: [] } });
+    await screen.findByText(/Google не взял больше половины/);
+    expect(screen.queryByText(/Какие статьи Google не взял/)).toBeNull();
+  });
+
+  it("карту сайта не прочитали ни разу: первую проверку не обещаем, она уже была", async () => {
+    const w = { ...demoPageWatch(true, on), total: null, checked: null, indexed: null };
+    show({ ...w, run: { at: "2026-12-31T00:40:00Z", status: "partial", error: "sitemap_not_found" } });
+    expect(await screen.findByText("карту сайта пока не прочитали")).toBeTruthy();
+    expect(screen.queryByText(/первая проверка/i)).toBeNull();
+    document.body.innerHTML = "";
+    show({ ...w, run: { at: null, status: null, error: null } });
+    expect(await screen.findByText("первая проверка впереди")).toBeTruthy();
+  });
+
   it("правило последних статей читается из ответа сервера, незнакомое не проходит", () => {
     const w = demoPageWatch(true, on);
     const read = (gate: object) => normalizePageWatch({ ...w, gate: { ...w.gate, ...gate } }).gate;
     expect(read({ by: ["recent", "x"], stuck: 6 })).toMatchObject({ by: ["recent"], stuck: 6 });
     expect(read({ by: undefined, stuck: undefined })).toMatchObject({ by: [], stuck: null });
+    expect(read({ articles: undefined, place: "x" })).toMatchObject({ articles: [], place: null });
+    const good = { url: "https://blog.example.ru/a/", title: null, blog: true, reason: "not_crawled" };
+    expect(read({ articles: [good, { ...good, url: "javascript:alert(1)" }], place: "both" })).toMatchObject({ articles: [good], place: "both" });
   });
 
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {

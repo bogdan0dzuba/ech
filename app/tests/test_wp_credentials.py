@@ -268,6 +268,20 @@ def test_ciphertext_moved_to_other_client_or_site_does_not_decrypt(web, db, gw, 
         crypto.decrypt(a.app_password_enc, a.client_id, wpc.PROVIDER, evil)
 
 
+def test_password_binding_does_not_mix_address_and_login(monkeypatch):
+    """Логин с «|»: пара (адрес, логин) не читается парой с иной границей (аудит A3-07). Сохраненные раньше пароли
+    читаются: привязка обычных адресов и логинов прежняя."""
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    client, home = uuidlib.uuid4(), "https://client.example"
+    saved = crypto.encrypt("pw", client, "wordpress", "app_password|https://client.example/blog|x|y")
+    assert crypto.decrypt(saved, client, wpc.PROVIDER, wpc._aad_field(home + "/blog", "x|y")) == "pw"
+    blob = wpc._encrypt(client, home, "x|y", "pw")
+    for address, login in ((home + "|x", "y"), (home + "%7Cx", "y")):
+        with pytest.raises(crypto.CryptoError):
+            crypto.decrypt(blob, client, wpc.PROVIDER, wpc._aad_field(address, login))
+    assert wpc._aad_field("a|b", "c") != wpc._aad_field("a%7Cb", "c")
+
+
 def test_site_url_tampered_in_db_never_sends_password_elsewhere(web, db, gw, site):
     owner_with_site(web)
     connect(web)

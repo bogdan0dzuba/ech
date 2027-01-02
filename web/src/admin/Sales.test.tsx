@@ -592,7 +592,8 @@ describe("«Продажи»: заявка вручную и настройки"
 describe("«Продажи»: отписка по письму человека", () => {
   it("отписывает почту, говорит итог словами, отказ оставляет введенное", async () => {
     const stop = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_contact", 422))
-      .mockResolvedValueOnce({ stopped: 2, unreadable: 0 }).mockResolvedValueOnce({ stopped: 0, unreadable: 1 });
+      .mockResolvedValueOnce({ stopped: 2, unreadable: 0 }).mockRejectedValueOnce(new ApiRequestError("internal", 500))
+      .mockResolvedValueOnce({ stopped: 0, unreadable: 1 });
     open({
       getSales: vi.fn().mockResolvedValue(index([lead("a")])), stopAuditLeadMail: stop,
       getAuditConsent: vi.fn().mockRejectedValue(new ApiRequestError("internal", 500)),
@@ -605,11 +606,15 @@ describe("«Продажи»: отписка по письму человека"
     expect((screen.getByLabelText("Почта человека") as HTMLInputElement).value).toBe(" a@b ");
     type("Почта человека", "ivan@example.ru");
     fireEvent.click(button("Отписать"));
-    expect(await screen.findByText(/больше не придут. Заявки остались/)).toBeTruthy();
+    expect(await screen.findByText(/на ivan@example.ru больше не придут. Заявки остались/)).toBeTruthy();
     expect(stop).toHaveBeenLastCalledWith("ivan@example.ru");
-    type("Почта человека", "ivan@example.ru");
+    type("Почта человека", "other@example.ru");
     fireEvent.click(button("Отписать"));
-    expect(await screen.findByText(/не нашли, выключать нечего.*Не удалось проверить заявок: 1/)).toBeTruthy();
+    await waitFor(() => expect(stop).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect((button("Отписать") as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(/больше не придут/)).toBeNull(); // прежнее «Готово» рядом с отказом не остается
+    fireEvent.click(button("Отписать"));
+    expect(await screen.findByText(/other@example.ru не нашли, выключать нечего.*Не удалось проверить заявок: 1/)).toBeTruthy();
   });
 });
 

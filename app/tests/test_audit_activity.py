@@ -19,8 +19,8 @@ def page(published=None, status=200, url=None, **kw):
     return {"url": url or "https://a.ru/p%d" % next(NUMBERS), "status": status, "published": published, **kw}
 
 
-def crawled(*pages, stop=None):
-    return {"status": "ok", "stop": stop, "pages": list(pages)}
+def crawled(*pages, stop=None, **more):
+    return {"status": "ok", "stop": stop, "pages": list(pages), **more}
 
 
 def parsed(html, url="https://a.ru/x"):
@@ -294,6 +294,21 @@ def test_collect_takes_the_channel_from_the_home_page():
         assert aa.collect(bad, fetch, DAY)["telegram"] == {"status": "unread"}
 
 
+def test_cut_crawl_is_marked_only_when_dated_articles_may_be_left():
+    def marked(*pages, **crawl):
+        return aa.collect(crawled(*pages, **crawl), None, DAY).get("site_cut")
+
+    assert marked(page(), stop="limit") is True
+    assert marked(page(), page("2026-12-20"), stop="limit") is None  # статьи видны: об этом говорит articles.whole
+    assert marked(page()) is None
+    assert [marked(page(), **{k: 1}) for k in ("skipped_by_robots", "links_lost", "sitemap_lost")] == [True] * 3
+    assert marked(page(), stop="cap", sitemap_complete=True, unread=[]) is None  # по карте свежего не осталось
+
+
+def test_offer_says_that_the_site_was_cut(draw):
+    assert "могли остаться среди непрочитанных" in draw(None, site_cut=True)
+
+
 def test_missing_platform_is_said_only_after_the_whole_home_page():
     def places(html):
         return aa.collect(crawled({**parsed(html), "url": "https://a.ru/"}), None, DAY, lambda *_a: {"status": "no_key"})["platforms"]
@@ -373,9 +388,9 @@ def draw(monkeypatch):
     monkeypatch.setattr(audit_offer_pdf, "Paragraph", paragraph)
     monkeypatch.setattr(audit_offer_pdf.base, "Paragraph", paragraph)
 
-    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None, vk=None):
+    def run(articles=ARTICLES, telegram=CHANNEL, checked=40, counts=None, host="a.ru", platforms=None, vk=None, **more):
         seen.clear()
-        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), "vk": vk or {"status": "none"}}
+        activity = {"articles": articles, "telegram": telegram, **({"platforms": platforms} if platforms else {}), "vk": vk or {"status": "none"}, **more}
         assert audit_offer_pdf.render(host, "2026-12-24T10:00:00Z", activity, counts or {"errors": 2, "warnings": 3},
                                       checked)[:5] == b"%PDF-"
         out = " ".join(seen)
@@ -406,7 +421,8 @@ def test_offer_does_not_call_unknown_a_zero(draw, telegram, words):
 def test_offer_is_careful_when_not_everything_was_read(draw):
     part = {**ARTICLES, "d30": 0, "d90": 4, "whole": False}
     out = draw(part)
-    assert "Мы нашли немного ваших публикаций" in out and "Не меньше 4" in out and "Не нашли" in out
+    assert "Мы увидели не все ваши публикации" in out and "прочитали не все страницы сайта" in out
+    assert "Не меньше 4" in out and "Не нашли" in out
     assert "Среди 40 проверенных страниц" in out
     assert "Не меньше 1" in draw(telegram={**CHANNEL, "whole": False})
     assert "Мы нашли немного" in draw(telegram={"status": "none"})

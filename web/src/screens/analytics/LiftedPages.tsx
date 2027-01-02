@@ -31,7 +31,8 @@ export function liftText(p: LiftedPage): string {
 }
 
 const outcome = (items: LiftedPage[]) =>
-  items.some(shifted) ? "места изменились, но со ссылками мы это не связываем, причины ниже"
+  items.some(shifted) && items.some((p) => p.result === "worse") ? "где-то место стало ниже, а где-то изменилось так, что со ссылками мы это не связываем. Подробности ниже"
+    : items.some(shifted) ? "места изменились, но со ссылками мы это не связываем, причины ниже"
     : items.some((p) => p.result === "same" || p.result === "worse") ? "места заметно не выросли"
       : "сравнить места не вышло, причины ниже";
 

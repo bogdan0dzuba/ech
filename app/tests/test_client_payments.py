@@ -400,3 +400,13 @@ def test_leaving_closed_is_super_admin_only(boss, petr, db, gw):
     assert r.status_code == 200
     r = boss.post(f"/api/admin/finance/clients/{target}/status", json={"status": "active"}, headers=H)
     assert r.status_code == 200 and r.json()["status"] == "active"
+
+
+def test_two_payments_of_one_client_go_in_turn(boss, db):
+    """Одну оплату вводят в двух вкладках сразу: вторая ждет первую и видит ее период."""
+    from test_person_locks import meet  # здесь: тот модуль сам берет отсюда payment
+    client = cid(boss)
+    first, second = meet(db, lambda: add(boss, client), r"^INSERT INTO finance.client_payment",
+                         lambda: add(boss, client))
+    assert (first.status_code, second.status_code) == (200, 409), second.text
+    assert second.json()["error"] == "period_overlap"

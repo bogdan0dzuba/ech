@@ -3227,7 +3227,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         { id: "102", name: "Клик по номеру телефона", type: "action" },
         { id: "103", name: "Просмотр трех страниц", type: "number" },
       ];
-      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), max: 19 };
+      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), auto: chosen.length > 0 && state.site.lead_goals_state === "auto", max: 19 };
     },
     async chooseLeadGoals(counterId: string, ids: string[]): Promise<Site> {
       need();
@@ -5855,6 +5855,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getPublisherGuard() {
       needSuper();
       await delay(150);
+      return { ...demoGuard };
+    },
+    async holdPublisherGuard({ window_from }) {
+      needFresh();
+      await delay(150);
+      if (Date.parse(window_from) > Date.now()) throw new ApiRequestError("bad_request", 400, { detail: "bad_window" });
+      const from = demoGuard.held && demoGuard.window_from && demoGuard.window_from < window_from ? demoGuard.window_from : window_from;
+      demoGuard = { ...demoGuard, held: true, hold_since: new Date().toISOString(), hold_reason: "manual", window_from: from, missing_imports: ["release", "ext"], restore_check: 3 };
       return { ...demoGuard };
     },
     async releasePublisherGuard({ note, confirmed, without_ext }) {

@@ -34,7 +34,8 @@ export function LeadGoalsCard() {
   const [error, setError] = useState<string | null>(null);
   // Пустой список это отказ: сервер цели сам больше не возьмет. Без прежнего выбора снимать нечего (Issue #2086). Выбор
   // смотрим только в прочитанном списке: после открытия страницы сервер мог взять цели, а смена счетчика сбросить их.
-  const hadChoice = list !== null && (list.missing.length > 0 || list.goals.some((g) => g.chosen));
+  // Цели сервера пропали из счетчика: он возьмет новые сам, снимать нечего (Issue #2162).
+  const hadChoice = list !== null && (list.goals.some((g) => g.chosen) || (list.missing.length > 0 && !list.auto));
 
   if (!site || !site.metrika_counter_id) {
     // карточку не прячем: иначе непонятно, где выбираются цели и чего не хватает
@@ -119,7 +120,7 @@ export function LeadGoalsCard() {
           {list.goals.length === 0 && <p className="small">В счетчике {list.counter_id} нет целей. Создайте цель в Метрике (например, «отправка формы») и вернитесь сюда.</p>}
           {list.missing.length > 0 && (
             <Banner kind="warn">
-              Цели с номерами {list.missing.join(", ")} в счетчике больше нет: заявки по ним не считаются. Сохраните выбор заново.
+              Цели с номерами {list.missing.join(", ")} в счетчике больше нет: заявки по ним не считаются. {list.auto ? "Подходящие цели, если они есть в счетчике, возьмем сами при ближайшем сборе данных, сохранять ничего не нужно." : "Сохраните выбор заново."}
             </Banner>
           )}
           {list.goals.length > 0 && (

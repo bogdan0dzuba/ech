@@ -2428,6 +2428,7 @@ export function normalizeLeadGoals(raw: unknown): LeadGoalsList {
     counter_id: str(r.counter_id),
     goals: r.goals.filter(isObj).filter((g) => typeof g.id === "string" && g.id !== "").map((g) => ({ id: str(g.id), name: str(g.name), type: str(g.type), chosen: g.chosen === true })),
     missing: stringList(r.missing),
+    auto: r.auto === true,
     max: typeof r.max === "number" && Number.isFinite(r.max) && r.max > 0 ? r.max : 19,
   };
 }
@@ -3016,7 +3017,10 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck), min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck),
+      articles: recs(r.gate.articles).filter((a) => httpUrl(a.url)).map((a) => ({ url: str(a.url), title: strOrNull(a.title), blog: a.blog === true, reason: str(a.reason) })),
+      place: (["site", "blog", "both"] as const).find((x) => x === (r.gate as { place?: unknown }).place) ?? null,
+      min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
@@ -5039,6 +5043,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
     getPublisherGuard: async () => normalizePublisherGuard(await must<unknown>("GET", "/api/admin/publisher/guard")),
+    holdPublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/hold", input)),
     releasePublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/release", input)),
     getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
     setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),

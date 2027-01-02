@@ -128,6 +128,19 @@ def test_full_detail_and_pdf_only_after_lead(owner, db):
     assert "no-store" in full.headers["cache-control"]
 
 
+def test_cabinet_pdf_keeps_the_publications(owner, db, monkeypatch):
+    web, _ = owner
+    row, key = report(db, lead=True)
+    claim(web, key)
+    row = db.get(AuditReport, row.id)
+    row.site_status, row.result = "ok", {**row.result, "activity": {"telegram": {"status": "ok"}}}
+    db.commit()
+    seen = []
+    monkeypatch.setattr(audit_cabinet_routes.audit_pdf, "render", lambda *a, **k: seen.append(k["activity"]) or b"%PDF-test")
+    assert web.get(f"{LIST}/{row.id}/pdf").status_code == 200
+    assert seen == [{"telegram": {"status": "ok"}}]
+
+
 def test_expired_lead_closes_claimed_report_and_pdf_before_cleanup(owner, db):
     web, client = owner
     row, key = report(db, lead=True)

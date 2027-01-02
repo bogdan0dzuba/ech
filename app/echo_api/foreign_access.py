@@ -17,7 +17,7 @@ from echo_api import site_health as sh
 from echo_api.models import Site, SiteSpeedRun, now
 
 DAYS = 3  # столько дней замера подряд главная не открылась: разовый сбой сайта сюда не попадает
-WINDOW = timedelta(days=30)
+WINDOW = timedelta(days=30)  # за это время должны набраться DAYS; начало ищем во всех замерах, иначе «с ...» ползло бы
 FRESH = timedelta(days=7)  # последний отказ старше: сбор мог остановиться, говорить «сейчас» нельзя
 
 
@@ -31,13 +31,14 @@ def view(db: Session, client_id) -> dict | None:
     moment = now()
     run = SiteSpeedRun
     rows = db.execute(select(run.strategy, run.day, run.status, run.error).where(
-        run.client_id == client_id, run.url == home, run.fetched_at >= moment - WINDOW)).all()
+        run.client_id == client_id, run.url == home)).all()
     opened = max((day for _, day, status, _ in rows if status == "ok"), default=None)
     # день считаем при отказе у обоих устройств: удачный замер неделю не повторяется, и отказы одного телефона при
     # открывшемся компьютере говорят о самой странице, а не о закрытом сайте
     shut = [{day for s, day, _, error in rows if s == device and error == ps.UNREACHABLE} for device in ps.STRATEGIES]
     days = sorted(day for day in set.intersection(*shut) if opened is None or day > opened)
-    if len(days) < DAYS or days[-1] < (moment - FRESH).astimezone(sh.MSK).date():
+    month, week = ((moment - ago).astimezone(sh.MSK).date() for ago in (WINDOW, FRESH))
+    if sum(day >= month for day in days) < DAYS or days[-1] < week:
         return None
     opened_on = None
     ours = page_check.opened(db, client_id, site)

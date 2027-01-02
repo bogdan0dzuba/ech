@@ -816,7 +816,7 @@ rollback_check() {  # rollback_check SHA: подходит ли релизу н�
   # Какие миграции применены после этого релиза, знает релиз, у которого база на вершине. Обычно это текущий, а после
   # сбоя выката следующий за ним: базу он уже обновил, а сам не поднялся
   cur=$(current_release)
-  for r in "$cur" $(ls -1t "$ROOT/releases" | grep -xE '[0-9a-f]{40}' | grep -vx "${cur:-нет}"); do
+  for r in "$cur" $(find "$ROOT/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | cut -d' ' -f2 | grep -xE '[0-9a-f]{40}' | grep -vx "${cur:-нет}"); do
     [[ "$r" != "$sha" && -n "$r" ]] || continue
     a=$(release_api "$r" 2>/dev/null) && v=$(lock_id "$a") && [[ -x $VENVS/$v/bin/python ]] || continue
     if [[ "$(schema_state "$v" "$a")" == head ]]; then known=$r; break; fi

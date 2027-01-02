@@ -121,7 +121,7 @@ run down status; [[ $rc == 0 && "$(line)" == 'нет данных' ]] || fail "s
 O=$(printf '1%.0s' {1..40}); N=$(printf '2%.0s' {1..40})   # O прежний (0180), R текущий, N не поднялся после выката (0183)
 rel() {  # rel SHA ВЕРШИНА: релиз со всеми миграциями до нее
   local api=$ROOT/releases/$1/api v i; mkdir -p "$api/"{echo_api,migrations/versions,wheelhouse}; : > "$api/alembic.ini"; echo "x==$2" > "$api/requirements.lock"
-  for i in 0179 0180 0181 0182 0183; do [[ $i > $2 ]] || : > "$api/migrations/versions/${i}_m.py"; done
+  for i in 0179 0180 0181 0182 0183; do (( 10#$i > 10#$2 )) || : > "$api/migrations/versions/${i}_m.py"; done
   v=$(sha256sum "$api/requirements.lock" | cut -c1-40); mkdir -p "$ROOT/venvs/$v/bin"
   printf '#!/bin/bash\nr=$(cat "%s/rev"); [[ $r != down ]] || { echo "OperationalError postgresql+psycopg://echo_app:TOPSECRET@h/e"; exit 1; }\n[[ $r == %s ]] && { echo "$r (head)"; exit; }\n[[ $r > %s ]] && { echo "FAILED: Can\x27t locate revision identified by \x27$r\x27"; exit 255; }\necho "$r"\n' "$T" "$2" "$2" > "$ROOT/venvs/$v/bin/python"
   chmod +x "$ROOT/venvs/$v/bin/python"; echo "$ROOT/venvs/$v" > "$T/venv-$1"

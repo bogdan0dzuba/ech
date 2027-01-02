@@ -92,7 +92,7 @@ export function ClientIndexGate({ id, onPaused, onClose }: { id: string; onPause
   return (
     <div className="stack">
       <Outcome g={g} />
-      {g.enabled && g.closed_since !== null && (g.publishing_paused
+      {g.closed_since !== null && (g.publishing_paused
         ? <p className="small">Выпуск уже на паузе.</p>
         : <div className="stack">
             <p className="small">Выпуск идет. На паузе клиент увидит: «{g.pause_reason}»</p>

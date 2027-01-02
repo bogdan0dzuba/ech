@@ -89,6 +89,14 @@ describe("«Страницы в поиске» (Issue #2128)", () => {
     expect(setIndexGate.mock.calls).toEqual([["7", { enabled: false, min_share: 50, min_pages: 10 }], ["7", { enabled: true, min_share: 50, min_pages: 10 }]]);
   });
 
+  it("отправка формы выключенную проверку не включает", async () => {
+    const off = gate({ enabled: false, state: null, closed_since: null });
+    const { api } = await draw(off, { setIndexGate: vi.fn().mockResolvedValue(off) });
+    fireEvent.submit(share().form!);
+    await screen.findByText("Пороги сохранены.");
+    expect(api.setIndexGate).toHaveBeenCalledExactlyOnceWith("7", { enabled: false, min_share: null, min_pages: null });
+  });
+
   it("пауза: только при тревоге, клиенту уходит показанная причина, второй раз не предлагается", async () => {
     const { api, onPaused } = await draw(gate());
     expect(screen.getByText(/клиент увидит: «Выпуск приостановлен\.»/)).toBeTruthy();

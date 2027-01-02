@@ -212,7 +212,9 @@ describe("«Отправка остановлена» (Issue #2126)", () => {
 describe("включение запрета человеком (Issue #2176)", () => {
   const manual: PublisherGuard = { ...held, hold_reason: "manual", hold_since: "2026-12-30T02:00:00+00:00", missing_imports: ["release", "ext"] };
   const open = async (name: string) => { await userEvent.click(await screen.findByRole("button", { name })); };
-  const when = (value = "2026-12-30T04:30") => fireEvent.change(screen.getByLabelText("Время копии или снимка, по Москве"), { target: { value } });
+  // три дня назад от настоящих часов: экран не берет время старше года
+  const copied = Math.floor(Date.now() / 60_000) * 60_000 - 3 * 86_400_000;
+  const when = (value = new Date(copied + 3 * 3_600_000).toISOString().slice(0, 16)) => fireEvent.change(screen.getByLabelText("Время копии или снимка, по Москве"), { target: { value } });
 
   it("запрета нет: без времени и отметки запрос не уходит, с ними уходит время по Москве и виден блок", async () => {
     const hold = vi.fn().mockResolvedValue(manual);
@@ -228,7 +230,7 @@ describe("включение запрета человеком (Issue #2176)", (
     await open("Включить запрет");
     await waitFor(() => expect(block()).toBeTruthy());
     expect(hold).toHaveBeenCalledTimes(1);
-    expect(hold).toHaveBeenCalledWith({ window_from: "2026-12-30T01:30:00.000Z" });
+    expect(hold).toHaveBeenCalledWith({ window_from: new Date(copied).toISOString() });
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
@@ -292,8 +294,8 @@ describe("включение запрета человеком (Issue #2176)", (
     expect(block()).toBeTruthy();
   });
 
-  it("связи нет: форма и отказ остаются, сказано, что запрет мог включиться", async () => {
-    const lost = new ApiRequestError("network", 0);
+  it.each([["network", 0], ["http_error", 502]])("ответа нет (%s %i): форма и отказ остаются, сказано, что запрет мог включиться", async (code, status) => {
+    const lost = new ApiRequestError(code, status);
     draw(vi.fn().mockResolvedValueOnce(free).mockRejectedValue(lost), undefined, { holdPublisherGuard: vi.fn().mockRejectedValue(lost) });
     await open("Включить запрет");
     when();

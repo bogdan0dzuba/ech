@@ -2,6 +2,7 @@
 import datetime as dt
 import io
 import json
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -146,7 +147,12 @@ class Tasks(unittest.TestCase):
     def test_old_long_post_mark_is_ignored(self):
         self.art("01-a")
         self.put("site-pages.tsv", "# post_long=tg\n# url\n")  # строка прежнего сервера
-        self.assertEqual({t["channel"]: t["length"] for t in self.tasks()}, {"tg": [200, 1000], "vk": [200, 1500]})
+        self.assertEqual({t["channel"]: t["length"] for t in self.tasks()}, {"tg": [200, 800], "vk": [200, 1500]})
+
+    def test_post_with_the_longest_signature_is_still_a_photo(self):
+        src = (Path(__file__).resolve().parents[1] / "app/echo_api/publishing/post_calls.py").read_text(encoding="utf-8")
+        call = int(re.search(r"^MAX_CALL = (\d+)", src, re.M)[1])
+        self.assertLessEqual(sp.ASK["tg"] + len("\n\n") + call, 1024)
 
     def test_task_says_where_the_post_sells(self):
         self.brief("tg, vk")

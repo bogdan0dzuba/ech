@@ -2050,7 +2050,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
             err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
         if not hidden:
             err("variant-url", "в развернутом посте ссылка прячется в слова: [слова]({{article_url}})")
-        out.append(Finding("review", doc.rel, "variant-long", "длинный пост с картинкой Дзен не взял: писать до 1000 знаков (SOCIAL-POSTS, раздел 7)"))
+        out.append(Finding("review", doc.rel, "variant-long", "длинный пост с картинкой Дзен не взял: писать до 800 знаков (SOCIAL-POSTS, раздел 7)"))
         size = cfg["shingles"]["size"]
         mine = shingles(plain, size)
         copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)

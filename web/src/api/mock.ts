@@ -3242,7 +3242,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         { id: "102", name: "Клик по номеру телефона", type: "action" },
         { id: "103", name: "Просмотр трех страниц", type: "number" },
       ];
-      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), max: 19 };
+      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), auto: chosen.length > 0 && state.site.lead_goals_state === "auto", max: 19 };
     },
     async chooseLeadGoals(counterId: string, ids: string[]): Promise<Site> {
       need();

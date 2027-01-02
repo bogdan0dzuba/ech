@@ -26,10 +26,12 @@ def tries(db, cid, *rows, url=SITE + "/", devices=ps.STRATEGIES):
     db.commit()
 
 
-def ours(db, cid, ago, trouble=None, checked=20, home=None, subject="zub.ru"):
-    """Суточная проверка страниц ago дней назад; home: код, с которым главная лежит среди плохих страниц."""
+def ours(db, cid, ago, trouble=None, checked=20, home=None, subject="zub.ru", silent=0):
+    """Суточная проверка страниц ago дней назад; home: код, с которым главная лежит среди плохих страниц; silent:
+    сколько дней она с тех пор не отвечает."""
     at = now() - timedelta(days=ago)
-    bad = [{"url": "https://www.zub.ru/", "code": home, "at": at.isoformat(), "known": at.isoformat(), "sure": True}]
+    known = at - timedelta(days=silent)
+    bad = [{"url": "https://www.zub.ru/", "code": home, "at": at.isoformat(), "known": known.isoformat(), "sure": True}]
     db.add(PageCheck(client_id=cid, subject=subject, run_at=at, trouble=trouble, checked=checked,
                      bad=bad if home else []))
     db.commit()
@@ -56,7 +58,7 @@ def test_three_days_closed_to_google_and_open_to_us(db, cid):
     [*closed(5, 4, 3), (1, None)],  # уже открылась
     [*closed(6, 5), (4, None), *closed(3, 1)],  # между отказами открывалась
     closed(12, 11, 10),  # сбор давно стоит
-    closed(60, 50, 1),  # прежние отказы за окном
+    closed(60, 50, 1),  # за месяц один отказ: сбор стоял
     [(3, "timeout"), (2, "bad_response"), (1, "unavailable")],  # сбой у Google или медленная страница
     [],
 ])
@@ -64,6 +66,13 @@ def test_no_suspicion(db, cid, rows):
     tries(db, cid, *rows)
     ours(db, cid, 0)
     assert fa.view(db, cid) is None
+
+
+def test_long_closed_site_keeps_its_first_day(db, cid):
+    """Отказы старше месяца не выпадают: иначе «с ...» каждый день сдвигалось бы."""
+    tries(db, cid, *closed(90), (80, None), *closed(*range(45, 0, -1)))
+    got = fa.view(db, cid)
+    assert (got["since"], got["days"]) == (day(45).isoformat(), 45)
 
 
 def test_other_failures_between_do_not_hide_it(db, cid):
@@ -127,6 +136,7 @@ def test_another_page_of_ours_being_broken_is_not_the_home_page(db, cid):
     {"ago": 9, "trouble": "unreachable"},  # до отказов
     {"ago": 1, "subject": "old.ru"},  # прежний адрес сайта
     {"ago": 1, "checked": 0},  # сайт отказал нашему роботу
+    {"ago": 1, "home": "noindex", "silent": 2},  # прежний noindex помним, а сама главная два дня отвечает ошибкой
 ])
 def test_our_visit_that_proves_nothing(db, cid, kwargs):
     tries(db, cid, *closed(3, 2, 1))

@@ -38,6 +38,7 @@ import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoArticlesAi, demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports, demoSearchSplit } from "./mockMonthly";
+import { demoWeeklyReport, demoWeeklyReports } from "./mockWeekly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -3410,6 +3411,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(140);
       const found = demoMonthlyReport({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, month);
+      if (!found) throw new ApiRequestError("report_not_found", 404);
+      return found;
+    },
+    async listWeeklyReports() {
+      need();
+      await delay(120);
+      const reports = demoWeeklyReports({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+      // ссылка на отчет несет проект: в демо это тот, что открыт сейчас
+      return { ...reports, project_id: (await this.me())?.client?.id ?? null };
+    },
+    async getWeeklyReport(week) {
+      need();
+      await delay(140);
+      // чужой кабинет (режим поддержки или просмотр) чисел Google не получает (решение 110)
+      const outsider = Boolean((await this.me())?.view_only);
+      const found = demoWeeklyReport({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, week, { hideGoogle: outsider });
       if (!found) throw new ApiRequestError("report_not_found", 404);
       return found;
     },

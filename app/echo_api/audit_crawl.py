@@ -54,7 +54,7 @@ OFFSITE_ERRORS = frozenset({"foreign_host", "blocked_redirect", "blocked_address
 MAX_CAPTURE_RUN = 300_000  # знаков захваченного текста на запуск (capture="profile", раздел 4.1 плана «О компании»)
 MAX_VARIANT_REQUESTS = 4  # режим detail: запрос главной с другим www и до трех страниц со слешем и без
 MAX_DETAIL_LINKS = 300
-MAX_ANCHOR = 200  # знаков анкора ссылки (входящие ссылки, Issue #971)
+MAX_ANCHOR = 200  # знаков анкора ссылки (ссылка на блог на главной, blog_link)
 MAX_EXCLUDE = 20  # исключаемых путей на сайт и знаков в шаблоне (Issue #970, раздел 4.8 исследования OpenSEO)
 MAX_EXCLUDE_LEN = 200
 MAX_HEADINGS = 300
@@ -124,7 +124,7 @@ class PageParser(html.parser.HTMLParser):
         self.lang = None
         self._skip = 0
         self.levels = []  # уровни заголовков h1-h6 в порядке следования (порядок заголовков, Issue #970)
-        self.anchors = {}  # адрес ссылки как в HTML -> первый непустой анкор до MAX_ANCHOR знаков (Issue #971)
+        self.anchors = {}  # адрес ссылки как в HTML -> первый непустой анкор до MAX_ANCHOR знаков (blog_link)
         self._a = None  # [адрес, накопленный текст] открытой ссылки
         self._shown = False  # на странице вне noscript, template, svg есть картинка, ссылка или контакт (для признака оболочки)
         self.app_root = False  # корень приложения вне head и script: признак оболочки, которую наполняет скрипт
@@ -829,8 +829,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         partial = bool(unread)
         if partial and response.status < 400:
             dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
-        anchors = page.pop("anchors")
-        targets, cut, target_anchors = [], set(), {}
+        page.pop("anchors")  # анкоры читает только разбор одной главной (blog_link), в обход не идут
+        targets, cut = [], set()
         if response.status < 400 and (detail or dates or len(known) < room):
             seen_targets = set()
             for href in links:
@@ -839,12 +839,9 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
                 if n and n not in seen_targets:
                     seen_targets.add(n)
                     targets.append(n)
-                    if anchors.get(href):
-                        target_anchors[n] = anchors[href]
             dropped += len(cut)  # свои адреса за пределами глубины или числа параметров: не проверены
         if detail:
             page["links"] = targets[:MAX_DETAIL_LINKS]
-            page["anchors"] = {n: target_anchors[n] for n in targets[:MAX_DETAIL_LINKS] if n in target_anchors}
             # часть ссылок не прочитана (страница обрезана, ссылок больше предела или адреса глубже предела): отсутствие
             # внутренних ссылок на такой странице утверждать нельзя
             page["links_hidden"] = bool(cut) or partial

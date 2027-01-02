@@ -475,6 +475,28 @@ def test_general_read_failure_does_not_burn_the_queue(db, step, how, code):
     assert ch.ready() == "tilda_mcp_" + code and server.created() == 0
 
 
+@pytest.mark.parametrize("how,code", [(403, "key_rejected"), (404, "http_404"), (302, "http_302")])
+def test_refused_draft_does_not_burn_the_queue(db, how, code):
+    server = FakeTildaMcp()
+    server.fail["fake_create"] = how  # поток читается, а записать нельзя
+    cid = make_client(db, site="https://" + HOST)
+    first, second = new_article(db, cid, slug=SLUG), new_article(db, cid, slug="vtoraya")
+    ch = channel(server)
+    publisher(Source(site=lambda _cid: ch), FakeClock(), Alerts()).run_once()
+    assert sorted(pub(db, a).status for a in (first, second)) == ["failed", "pending"]
+    assert ch.ready() == "tilda_mcp_" + code
+
+
+@pytest.mark.parametrize("how", [400, ("rpc", -32602), 429])
+def test_refusal_of_one_draft_does_not_block_the_channel(how):
+    server = FakeTildaMcp()
+    server.fail["fake_create"] = how
+    ch = channel(server)
+    with pytest.raises((Rejected, NotSent)):
+        ch.publish(item())
+    assert ch.ready() == ""
+
+
 @pytest.mark.parametrize("how", ["timeout", 500, 429])
 def test_passing_failure_does_not_block_the_channel(how):
     server = FakeTildaMcp()

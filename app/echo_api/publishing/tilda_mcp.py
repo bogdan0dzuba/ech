@@ -344,7 +344,8 @@ class Post:
 
 
 class TildaMcpChannel:
-    """Прослойка к контракту ChannelAdapter. Состояния не хранит, сама не повторяет и не оповещает."""
+    """Прослойка к контракту ChannelAdapter. Хранит только отметку `_blocked` на проход, сама не повторяет и не
+    оповещает."""
     platform = "tilda"
     channel = "site"
     auto_reconcile = False  # спорный unknown решает человек, как у браузерного канала Тильды
@@ -365,7 +366,7 @@ class TildaMcpChannel:
         self._base, self._host = public_base.rstrip("/") + "/", _host(parts.hostname)
         self._profile = profile
         self._options = {"transport": transport, "budget": budget, "clock": clock}
-        self._blocked = ""  # чтение отказано не из-за статьи: остальные строки этого прохода не берем
+        self._blocked = ""  # отказ не из-за статьи: остальные строки этого прохода не берем
 
     def target(self) -> str:
         return "tilda:mcp:%s:%s" % (self._project, self._feed)
@@ -394,7 +395,7 @@ class TildaMcpChannel:
                 posts = self._posts(client)
             except McpFailure as e:
                 error = _before_write(e)
-                if isinstance(error, Rejected):  # само не пройдет и от статьи не зависит: иначе failed вся очередь
+                if isinstance(error, Rejected):  # отказ не из-за статьи: иначе failed вся очередь
                     self._blocked = "tilda_mcp_" + e.code
                 raise error from None
             except (AttributeError, KeyError, TypeError, ValueError):  # странный ответ: записи еще не было
@@ -420,6 +421,9 @@ class TildaMcpChannel:
             data = client.call(self._profile.create_tool, args)
         except McpFailure as e:
             if not e.sent:
+                # ключ или адрес не годятся для любой статьи; прочие отказы могут зависеть от самой статьи
+                if e.code in ("key_rejected", "http_404") or e.code.startswith("http_3"):
+                    self._blocked = "tilda_mcp_" + e.code
                 raise (NotSent if e.code in _RETRY else Rejected)(_code(e.code)) from None
             raise Unknown(_code("create_" + e.code)) from None
         post_id = str(data.get(self._profile.id_key) or "")

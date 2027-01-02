@@ -10,7 +10,7 @@ from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
 
 from echo_api import connections as conns
-from echo_api import lead_goals, monthly_report, outlook
+from echo_api import lead_goals, monthly_report, outlook, work_access
 from echo_api import weekly_report as wr
 from echo_api.models import ArticleDay, ArticleDayPage, Client, DeletionRequest, ServicePackage, Site, now
 from echo_api.site_health import MSK
@@ -154,8 +154,9 @@ def package(db, cid, **over):
 
 
 @pytest.mark.parametrize("how", ["suspended", "deletion_request", "ended", "setup", "awaiting_payment"])
-def test_current_states_without_work_give_no_expectations(web, db, genv, ggw, how):  # noqa: F811
+def test_current_states_without_work_give_no_expectations(web, db, genv, ggw, monkeypatch, how):  # noqa: F811
     cid = gworld(web, db, ggw)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     published(db, cid, "a", today_msk() - timedelta(days=45))
     client = db.get(Client, cid)
     client.internal = False
@@ -172,15 +173,36 @@ def test_current_states_without_work_give_no_expectations(web, db, genv, ggw, ho
     assert outlook.STOPPED_TEXT in text and "Обычно" not in text
 
 
-def test_not_connected_yet_and_no_articles_is_not_stopped(web, db, genv, ggw):  # noqa: F811
+@pytest.mark.parametrize("how", ["ended", "setup", "awaiting_payment"])
+def test_observe_mode_payment_states_do_not_stop(web, db, genv, ggw, monkeypatch, how):  # noqa: F811
+    """Проверка оплаты только наблюдает: статьи выходят, значит строка не говорит об остановке."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
     cid = gworld(web, db, ggw)
+    published(db, cid, "a", today_msk() - timedelta(days=45))
+    db.get(Client, cid).internal = False
+    db.commit()
+    if how == "ended":
+        package(db, cid, closed_at=now(), closed_reason="ended")
+    elif how == "awaiting_payment":
+        package(db, cid, kind="paid")
+    assert work_access.allows(db, cid, "publish")
+    for day in (today_msk(), today_msk() - timedelta(days=1)):
+        assert outlook.STOPPED_TEXT not in outlook.view(db, cid, day)["text"]
+
+
+def test_not_connected_yet_and_no_articles_is_not_stopped(web, db, genv, ggw, monkeypatch):  # noqa: F811
+    cid = gworld(web, db, ggw)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     db.get(Client, cid).internal = False
     db.commit()
     assert outlook.view(db, cid, today_msk())["text"].endswith("Сроки считаем с первой вышедшей статьи.")
 
 
-def test_month_end_line_knows_the_tariff_had_ended(web, db, genv, ggw):  # noqa: F811
+def test_month_end_line_knows_the_tariff_had_ended(web, db, genv, ggw, monkeypatch):  # noqa: F811
     cid = gworld(web, db, ggw)
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    db.get(Client, cid).internal = False
+    db.commit()
     end = today_msk() - timedelta(days=10)
     published(db, cid, "a", end - timedelta(days=60))
     package(db, cid, closed_at=now() - timedelta(days=30), closed_reason="ended")
@@ -213,3 +235,13 @@ def test_yandex_index_counts_only_with_working_access(web, db, genv, ggw):  # no
     conns.get(db, cid).status = "needs_action"
     db.commit()
     assert "в поиске Яндекса" not in outlook.view(db, cid, TODAY)["text"]
+
+
+def test_service_hold_stops_in_observe_mode_too(web, db, genv, ggw, monkeypatch):  # noqa: F811
+    """Остановка обслуживания не про оплату: она действует и пока проверка оплаты только наблюдает."""
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "observe")
+    cid = gworld(web, db, ggw)
+    published(db, cid, "a", today_msk() - timedelta(days=45))
+    db.get(Client, cid).status = "suspended"
+    db.commit()
+    assert outlook.STOPPED_TEXT in outlook.view(db, cid, today_msk())["text"]

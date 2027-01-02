@@ -563,6 +563,4 @@ def test_card_marks_results_behind_only_after_ninety_days(web, db, gw, monkeypat
     published(db, cid, "fresh", today - timedelta(days=30))
     assert b.get(url).json()["outlook_behind"] is None  # рано
     published(db, cid, "old", today - timedelta(days=120))
-    db.get(Client, cid).internal = True  # работа идет; без подключенного продвижения отставания не считаем
-    db.commit()
     assert b.get(url).json()["outlook_behind"] == 120

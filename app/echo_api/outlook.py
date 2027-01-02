@@ -10,14 +10,15 @@ from datetime import date, datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_results, lead_goals, work_access
+from echo_api import article_results, lead_goals, service_hold, work_access
 from echo_api import connections as conns
 from echo_api.models import ArticleDay, ArticleDayPage, ArticleResult, Client, ServicePackage, Site, now
 from echo_api.site_health import MSK
 
 BEHIND_AFTER = 90  # дней с первой статьи, после которых без людей из поиска разбирается команда
-# состояния work_access.project_state, при которых работа стоит: те же, при которых кабинет вместо «Обзора» говорит о
-# паузе, завершении или ожидании. Без вышедших статей «не подключено» и «ждем» не остановка: работа еще не начиналась
+# состояния work_access.project_state, при которых работа стоит, когда проверка оплаты включена (work_access.enforcing).
+# Пока она только наблюдает, статьи выходят и без тарифа или оплаты, и об остановке не говорим. Без вышедших статей
+# «не подключено» и «ждем» не остановка: работа еще не начиналась
 STOPPED = ("paused", "completed")
 NOT_RUNNING = ("setup", "awaiting_payment", "scheduled")
 
@@ -78,7 +79,12 @@ def _stopped(db: Session, client: Client, day: date, started: bool) -> bool:
     в строку на конец месяца не попадает."""
     if any(at is not None and _day(at) <= day for at in (client.publishing_paused_at, client.site_off_at)):
         return True
-    if day >= now().astimezone(MSK).date():
+    current = day >= now().astimezone(MSK).date()
+    if current and service_hold.is_held(db, client.id, service_hold.LIGHT):
+        return True
+    if not work_access.enforcing():
+        return False
+    if current:
         state = work_access.project_state(db, client.id)
         return state in STOPPED or (started and state in NOT_RUNNING)
     # прошедший день: тариф закончился к нему и нового нет

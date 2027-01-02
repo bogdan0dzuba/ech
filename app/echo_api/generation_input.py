@@ -266,9 +266,6 @@ def plan_tsv(rows: list, ymyl: dict) -> str:
 HOLD_MARK = "# new_articles=index_share_hold"
 
 
-# у клиента есть канал в Дзене, ленту сайта он еще не принял и берет посты из Telegram клиента: автор пишет туда
-# развернутый текст, а не короткий пост (scripts/social_posts.py, тест сверяет строку)
-LONG_MARK = "# post_long=tg"
 FORMATS_MARK = "# post_formats="  # вывод по откликам соцсетей (post_results), читает scripts/social_posts.py
 
 
@@ -322,13 +319,13 @@ def hide_personal(pages: list, keep: frozenset[str]) -> list:
     return [(url, hide(title), hide(h1)) for url, title, h1 in pages if not labels.in_url(url, keep)]
 
 
-def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False, long_posts: bool = False,
+def site_pages_tsv(pages: list, keep: frozenset[str], hold: bool = False,
                    standings: dict | None = None, links_home: bool = False, found: list[str] | None = None,
                    works: dict | None = None, month_cap: int | None = None) -> str:
     pages = hide_personal(pages, keep)
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
-    marks = (HOLD_MARK + "\n" if hold else "") + (LONG_MARK + "\n" if long_posts else "")
+    marks = HOLD_MARK + "\n" if hold else ""
     marks += formats_line(standings or {}) + (LINKS_HOME_MARK + "\n" if links_home else "")
     marks += article_traits.mark(works or {}) + (found_lines(pages, found) if found else "")
     marks += f"{MONTH_CAP_MARK}{month_cap}\n" if month_cap else ""

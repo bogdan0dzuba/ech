@@ -2430,6 +2430,40 @@ class DzenSetup(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class DzenRepoFeed(Base):
+    """Лента для Дзена файлом в репозитории сайта (dzen_repo.py, миграция 0195, Issue #1938): разрешение владельца
+    проекта и что с файлом. host и repo: к какому сайту и репозиторию относится разрешение."""
+
+    __tablename__ = "dzen_repo_feed"
+    __table_args__ = (
+        CheckConstraint("status IN ('on', 'open', 'stopped', 'off')", name="ck_dzen_repo_feed_status"),
+        CheckConstraint("status = 'off' OR (consent_version IS NOT NULL AND consent_at IS NOT NULL)",
+                        name="ck_dzen_repo_feed_consent"),
+        CheckConstraint("status <> 'open' OR (mark IS NOT NULL AND next_blob IS NOT NULL)",
+                        name="ck_dzen_repo_feed_open"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    repo: Mapped[str] = mapped_column(String(255))
+    path: Mapped[str] = mapped_column(String(400))
+    consent_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    consent_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    consent_at: Mapped[datetime | None] = _ts(nullable=True)  # меняется с каждым разрешением: итог прежнего не пишется
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # запрос на слияние, который сейчас открываем или ждем: случайная метка ветки и коммитов, номер, blob нового файла
+    mark: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_blob: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    base_blob: Mapped[str | None] = mapped_column(String(40), nullable=True)  # наш файл в основной ветке; пусто: нет
+    merged_at: Mapped[datetime | None] = _ts(nullable=True)
+    seen_at: Mapped[datetime | None] = _ts(nullable=True)  # когда последний раз видели наш файл в основной ветке
+    live_at: Mapped[datetime | None] = _ts(nullable=True)  # когда впервые прочитали ленту на сайте
+    told_at: Mapped[datetime | None] = _ts(nullable=True)  # когда сказали команде, что сайт ее не отдает
+    next_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class Publication(Base):
     """Одна строка на статью и канал. Машина состояний: docs/ARCHITECTURE.md, «Публикация без дублей»."""
 

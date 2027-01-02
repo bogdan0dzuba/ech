@@ -26,6 +26,8 @@ from .github_repo import (
     mark_line,
 )
 
+ABSENT = ""  # вместо blob прежней версии: файла в ветке по умолчанию быть не должно (новый файл)
+
 
 class PageRepoError(Exception):
     """code: короткий код для кабинета. transient: можно повторить (сеть, лимит GitHub), исход записи решит повтор."""
@@ -96,20 +98,43 @@ class PageRepo(RepoChannel):
         return _file(path, current)
 
     @_guarded
+    def look(self, path: str) -> tuple[str, bool]:
+        """(blob файла в ветке по умолчанию или ABSENT, есть ли каталог, в котором он лежит)."""
+        base, _ = self._base()
+        current = self._contents(path, base)
+        if current is None:
+            return ABSENT, self._contents(path.rsplit("/", 1)[0], base) == {"type": "other"}  # у каталога ответ это список
+        if current.get("type") != "file" or not isinstance(current.get("sha"), str):
+            raise PageRepoError("file_unsupported")
+        return current["sha"], True
+
+    @_guarded
     def propose(self, *, mark: str, path: str, before_blob: str, data: bytes, title: str, body: str) -> tuple[int, str]:
         """Ветка правки, один файл, один PR: (номер, open|merged|closed). Повтор после обрыва продолжает с того же
-        места и второго PR не создает. stale: файл в ветке по умолчанию уже не тот, что в предпросмотре."""
+        места и второго PR не создает. stale: файл в ветке по умолчанию уже не тот, что в предпросмотре. before_blob
+        ABSENT: файл новый."""
         branch = branch_of(mark)
         found = self._find_pr(branch, path, mark)
         if found is not None:
             return found[1], found[0]
         base, base_sha = self._base()
         current = self._contents(path, base)
-        if current is None or current.get("sha") != before_blob:
+        if (ABSENT if current is None else current.get("sha")) != before_blob:
             raise PageRepoError("stale")
         self._ensure_branch(branch, base, base_sha, path, mark)
-        self._put_file(title, branch, path, data, mark, before=before_blob)
+        self._put_file(title, branch, path, data, mark, before=before_blob or None)
         return self._create_pr(title, "%s\n\n%s\n" % (body, mark_line(mark)), branch, base, path, mark), "open"
+
+    @_guarded
+    def refresh(self, *, mark: str, path: str, before_blob: str, data: bytes, title: str) -> bool:
+        """Новое содержимое в ветку своего открытого PR. False: в ней уже не наш файл, PR ведет владелец."""
+        try:
+            self._put_file(title, branch_of(mark), path, data, mark, before=before_blob)
+        except AccessProblem:
+            raise
+        except Rejected:
+            return False
+        return True
 
     @_guarded
     def pull(self, number: int, mark: str, path: str) -> PullState:

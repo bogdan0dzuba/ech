@@ -15,13 +15,16 @@ const ERRORS: Record<string, string> = {
   no_channel: "Сначала сохраните адрес канала.",
   no_site: "Сначала укажите сайт проекта.",
   site_changed: "Сайт проекта сменился. Обновите страницу: шаги для нового сайта начнутся заново.",
+  no_access: "Доступ к репозиторию сайта не работает. Проверьте его в строке «Сайт».",
+  consent_outdated: "Текст разрешения обновился. Обновите страницу и прочитайте его заново.",
   no_tag: "Сначала вставьте строку метатега.",
   bad_url: "Нужен адрес канала, например https://dzen.ru/id/5e962f… или https://dzen.ru/name. Ссылка на статью не подойдет.",
   service_hold: "Проект остановлен, изменить канал нельзя.",
   owner_only: "Каналом управляет владелец проекта.",
+  client_decides: "Клиент вошел в кабинет: теперь решает он. Обновите страницу.",
   support_forbidden: "В режиме поддержки изменения недоступны.",
 };
-const dzenError = (e: unknown) => {
+export const dzenError = (e: unknown) => {
   const code = e && typeof e === "object" && "code" in e && typeof e.code === "string" ? e.code : "";
   return Object.hasOwn(ERRORS, code) ? ERRORS[code] : "Не получилось. Повторите позже.";
 };
@@ -58,7 +61,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     accepted.current = Math.max(mine, accepted.current);
     if (r.check || r.setup?.tag !== tagRef.current) setCheck(r.check ?? null);
     tagRef.current = r.setup?.tag;
-    setData((d) => ({ setup: r.setup, url: kind === "refresh" && d ? d.url : r.url, telegram: old && d ? d.telegram : r.telegram }));
+    setData((d) => ({ setup: r.setup, repo: r.repo, url: kind === "refresh" && d ? d.url : r.url, telegram: old && d ? d.telegram : r.telegram }));
     if (kind !== "refresh" || first) setUrl(r.url ?? "");
     if (first) setError(null); // первая загрузка могла не удасться, а этот ответ пришел
   }, []);
@@ -88,6 +91,8 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
     if (before === null) return;
     receive(() => api.getDzenAccess(), "refresh").catch(() => undefined);
   }, [api, channel, receive]);
+
+  const refresh = useCallback(() => { receive(() => api.getDzenAccess(), "refresh").catch(() => undefined); }, [api, receive]);
 
   /** true: сервер принял. */
   async function act(run: () => Promise<Access>, done: string | null): Promise<boolean> {
@@ -135,7 +140,7 @@ export function DzenAccess({ onState, channel = null }: { onState?: (s: ChannelS
           </div>
         </form> : <p className="small muted">Каналом управляет владелец проекта.</p>}
         {owner && <DzenKit key={me.client.id} channel={data.url} enough={(data.setup?.subscribers ?? 0) >= 10 || !!data.setup?.status} />}
-        {data.url ? <DzenFeed key={data.url} setup={data.setup} check={check} owner={owner} busy={busy} act={act} telegram={data.telegram !== null} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы покажем следующие шаги.</p>}
+        {data.url ? <DzenFeed key={data.url} setup={data.setup} repo={data.repo} refresh={refresh} check={check} owner={owner} busy={busy} act={act} telegram={data.telegram !== null} onReady={setReady} /> : <p className="small muted">Укажите адрес канала, и мы покажем следующие шаги.</p>}
         <details open={!ready} data-dzen-telegram>
           <summary>{data.setup?.status === "accepted" ? "Посты из Telegram" : ready ? "Пока лента не принята: посты из Telegram" : "Посты из Telegram"}</summary>
           <div className="stack">

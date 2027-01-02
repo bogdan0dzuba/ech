@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeDzen, normalizeDzenFeed } from "../api/client";
-import { ApiRequestError, type Api, type DzenFeed, type DzenSetup, type Me } from "../api/types";
+import { ApiRequestError, type Api, type DzenFeed, type DzenRepo, type DzenSetup, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { DzenAccess } from "./DzenAccess";
 
@@ -317,9 +317,9 @@ it("ответ сервера: незнакомое состояние и чуж
 });
 
 it("ответ сервера о шагах: незнакомое не принимаем", () => {
-  expect(normalizeDzen({ ...CHANNEL, setup: DONE })).toEqual({ ...CHANNEL, setup: DONE });
+  expect(normalizeDzen({ ...CHANNEL, setup: DONE })).toEqual({ ...CHANNEL, setup: DONE, repo: null });
   expect(normalizeDzen({ ...CHANNEL, setup: { ...DONE, via: "x", status: "y", subscribers: "12" }, check: { found: "z", problem: "q" } })).toEqual({
-    ...CHANNEL, setup: { ...DONE, via: null, subscribers: null }, check: { found: "no_data", problem: null } });
+    ...CHANNEL, repo: null, setup: { ...DONE, via: null, subscribers: null }, check: { found: "no_data", problem: null } });
 });
 
 it("шаг 1 помогает оформить канал, приглашение видно, пока подписчиков нет десяти", async () => {
@@ -330,4 +330,102 @@ it("шаг 1 помогает оформить канал, приглашени�
   render(withFeed({}, { ...DONE, subscribers: 10 }));
   expect(await screen.findByText(/^Название, описание и картинка/)).toBeTruthy();
   expect(screen.queryByText("Первые 10 подписчиков")).toBeNull();
+});
+
+// ---------- лента файлом в репозитории сайта (Issue #1938) ----------
+const OFFER: DzenRepo = { state: "offer", reason: null, path: "public/dzen.xml", pull: null };
+const withRepo = (repo: DzenRepo, over: Partial<DzenFeed> = { state: "not_found" }) => {
+  const setup: DzenSetup = { ...DONE, site: "kuhni.ru", via: "manual" };
+  const view = withFeed({ managed: false, feed: "https://kuhni.ru/dzen.xml", ready: false, ...over }, setup);
+  api!.getDzenAccess = vi.fn().mockResolvedValue({ ...CHANNEL, setup, repo });
+  api!.allowDzenRepo = vi.fn().mockResolvedValue({ ...CHANNEL, setup, repo: { ...OFFER, state: "work" } });
+  api!.forbidDzenRepo = vi.fn().mockResolvedValue({ ...CHANNEL, setup, repo: OFFER });
+  return view;
+};
+const ALLOW = { name: "Разрешить и поставить ленту" }, OFF = { name: "Выключить обновление ленты" };
+
+it("сайт из GitHub: владелец читает условия и разрешает поставить ленту", async () => {
+  render(withRepo(OFFER));
+  expect(await screen.findByText(/Добавим в репозиторий один файл, public\/dzen\.xml/)).toBeTruthy();
+  expect(screen.getByText(/Если основная ветка защищена, их принимаете вы/)).toBeTruthy();
+  expect(screen.getByText("Поставить ленту без нас")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", ALLOW));
+  expect(api!.allowDzenRepo).toHaveBeenCalledWith("2026-12-29.1", "kuhni.ru");
+  expect(await screen.findByText(/Готовим файл ленты/)).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", OFF));
+  expect(await screen.findByRole("button", ALLOW)).toBeTruthy();
+});
+
+it.each<[string, Partial<DzenRepo>, Partial<DzenFeed>, RegExp, boolean]>([
+  ["запрос ждет владельца", { state: "wait", pull: "https://github.com/acme/site/pull/7" }, { state: "not_found" }, /примите его на GitHub/, false],
+  ["файл слит, сайт собирается", { state: "placed" }, { state: "not_found" }, /Ждем, когда сайт соберется/, false],
+  ["лента на сайте", { state: "placed" }, { state: "ok" }, /Ленту обновляет Echo AI: файл public/, false],
+  ["сайт не показывает файл", { state: "placed", reason: "not_live" }, { state: "not_found" }, /больше двух суток/, false],
+  ["доступ сломан, лента жива", { state: "placed", reason: "no_access" }, { state: "ok" }, /Доступ к репозиторию не работает/, false],
+  ["проект на паузе", { state: "work", reason: "paused" }, { state: "not_found" }, /Обслуживание проекта приостановлено/, false],
+  ["ждем проверок GitHub", { state: "work", reason: "checks" }, { state: "not_found" }, /пройдут проверки вашего репозитория/, false],
+  ["выключили, файл стоит", { state: "off" }, { state: "ok" }, /больше не обновляется/, true],
+  ["нет папки", { state: "stopped", reason: "no_folder" }, { state: "not_found" }, /нет папки public/, true],
+  ["статей еще нет", { state: "work", reason: "no_articles" }, { state: "not_found" }, /когда выйдет первая статья/, false],
+  ["файл изменили", { state: "stopped", reason: "changed" }, { state: "ok" }, /изменили без нас/, true],
+  ["незнакомая причина", { state: "stopped", reason: "new" }, { state: "ok" }, /Лента остановлена/, true],
+])("лента в репозитории, %s", async (_, repo, over, text, again) => {
+  render(withRepo({ ...OFFER, ...repo }, { items: 3, ...over }));
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(!!screen.queryByRole("button", ALLOW)).toBe(again);
+  expect(!!screen.queryByRole("button", OFF)).toBe(!again);
+  expect(!!screen.queryByText(/Ленту мы обновляем сами/)).toBe(!again); // остановленную сами не обновляем
+  if (repo.pull) expect(screen.getByRole("link", { name: "открыть запрос" }).getAttribute("href")).toBe(repo.pull);
+});
+
+it.each<[string, DzenRepo, Partial<DzenFeed>, boolean]>([
+  ["нет папки для файлов", { ...OFFER, state: "stopped", reason: "no_folder" }, { state: "not_found" }, true],
+  ["своя лента сломана", OFFER, { state: "broken" }, false],
+])("сами пока не поставим (%s): задание тому, кто ведет сайт", async (_, repo, over, again) => {
+  render(withRepo(repo, over));
+  expect(await screen.findByRole("button", { name: "Скопировать задание" })).toBeTruthy();
+  expect(screen.queryByText("Поставить ленту без нас")).toBeNull();
+  expect(!!screen.queryByRole("button", ALLOW)).toBe(again);
+});
+
+it("своя лента уже работает: ничего не предлагаем", async () => {
+  render(withRepo(OFFER, { state: "ok", ready: true }));
+  await screen.findByText(APPLY);
+  expect(screen.queryByRole("button", ALLOW)).toBeNull();
+});
+
+it("участник условия видит, но разрешить не может", async () => {
+  api = { me: vi.fn().mockResolvedValue({ ...user, membership_role: "member" }) } as unknown as Api;
+  render(withRepo(OFFER));
+  expect(await screen.findByText(/Добавим в репозиторий один файл/)).toBeTruthy();
+  expect(screen.queryByRole("button", ALLOW)).toBeNull();
+});
+
+it("клиент вошел в кабинет сотрудника: разрешает он, сотрудник может только выключить", async () => {
+  const staff = () => { api = { me: vi.fn().mockResolvedValue({ ...user, decides: false }) } as unknown as Api; };
+  staff();
+  render(withRepo(OFFER));
+  expect(await screen.findByText(/Разрешить может только клиент/)).toBeTruthy();
+  expect(screen.queryByRole("button", ALLOW)).toBeNull();
+  cleanup();
+  staff();
+  render(withRepo({ ...OFFER, state: "placed" }, { state: "ok" }));
+  await userEvent.click(await screen.findByRole("button", OFF));
+  expect(await screen.findByText(/Файл остался на сайте/)).toBeTruthy();
+});
+
+it("«Проверить ленту» обновляет и состояние файла", async () => {
+  render(withRepo({ ...OFFER, state: "work" }));
+  await screen.findByText(/Готовим файл ленты/);
+  api!.getDzenAccess = vi.fn().mockResolvedValue({ ...CHANNEL, setup: { ...DONE, site: "kuhni.ru", via: "manual" }, repo: { ...OFFER, state: "placed" } });
+  await userEvent.click(screen.getByRole("button", { name: "Проверить ленту еще раз" }));
+  expect(await screen.findByText(/Ждем, когда сайт соберется/)).toBeTruthy();
+});
+
+it("ответ сервера о репозитории: незнакомое состояние и чужой адрес не принимаем", () => {
+  const repo = (raw: unknown) => normalizeDzen({ ...CHANNEL, setup: DONE, repo: raw }).repo;
+  expect(repo({ ...OFFER, version: "x" })).toEqual(OFFER);
+  expect(repo({ ...OFFER, state: "new" })).toBeNull();
+  expect(repo({ ...OFFER, state: "wait", pull: "https://github.com/acme/site/pull/7" })!.pull).toBe("https://github.com/acme/site/pull/7");
+  expect(repo({ ...OFFER, state: "wait", pull: "https://github.com.evil.example/a/b/pull/7" })!.pull).toBeNull();
 });

@@ -200,11 +200,13 @@ def close(db: Session, actor: AppUser, client_id, user_id) -> bool:
         return False
     db.delete(seat)
     db.flush()
-    from echo_api import page_edit, page_merge, site_edit  # они берут правила отсюда: импорт на месте, без цикла
+    # они берут правила отсюда: импорт на месте, без цикла
+    from echo_api import dzen_repo, page_edit, page_merge, site_edit
 
     site_edit.on_login_closed(db, client_id, user_id, actor.id)
     page_edit.on_login_closed(db, client_id, user_id, actor.id)
     page_merge.on_login_closed(db, client_id, user_id, actor.id)
+    dzen_repo.on_login_closed(db, client_id, user_id, actor.id)
     access.audit(db, actor, "client.login_closed", client_id, user_id=str(user_id))
     db.add(AuditLog(client_id=client_id, actor_user_id=actor.id, actor_role="admin", action="client.login_closed",
                     object_id=str(client_id), detail={"user_id": str(user_id)}))

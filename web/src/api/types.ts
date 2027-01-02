@@ -4465,6 +4465,8 @@ export interface DzenAccess {
   /** Публичное имя подключенного Telegram-канала без @: из него Дзен берет посты. null: переносить нечего. */
   telegram: string | null;
   setup: DzenSetup;
+  /** Лента файлом в репозитории сайта. null: сами не поставим. */
+  repo: DzenRepo | null;
   /** Что показала проверка метатега: только в ответе на сохранение и проверку. */
   check?: DzenCheck;
 }
@@ -4482,6 +4484,15 @@ export interface DzenSetup {
   status_at: string | null;
   /** Что нужно от клиента: нажать «Проверить», подать заявку, починить ленту. */
   ask?: "dzen_tag" | "dzen_ready" | "dzen_down" | null;
+}
+/** offer: владелец может разрешить. off: наш файл стоит, а разрешения больше нет. work: готовим файл. wait: запрос принимает владелец сайта. placed: файл в репозитории.
+ * stopped: дальше только по новому разрешению. */
+export interface DzenRepo {
+  state: "offer" | "off" | "work" | "wait" | "placed" | "stopped";
+  reason: string | null;
+  path: string;
+  /** Запрос на слияние, который ждет владельца. */
+  pull: string | null;
 }
 export interface DzenCheck {
   found: "seen" | "absent" | "no_data";
@@ -5101,6 +5112,8 @@ export interface Api {
   saveDzenTag(tag: string, site: string | null): Promise<DzenAccess>;
   checkDzenTag(): Promise<DzenAccess>;
   saveDzenSteps(steps: DzenSteps): Promise<DzenAccess>;
+  allowDzenRepo(version: string, site: string): Promise<DzenAccess>;
+  forbidDzenRepo(): Promise<DzenAccess>;
   getDzenAccess(): Promise<DzenAccess>;
   saveDzenAccess(url: string): Promise<DzenAccess>;
   removeDzenAccess(): Promise<DzenAccess>;

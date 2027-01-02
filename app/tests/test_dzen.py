@@ -36,12 +36,12 @@ def client_id(web, db):
 
 
 def test_save_show_and_remove(web, db, client_id):
-    assert web.get(URL).json() == {"url": None, "telegram": None, "setup": EMPTY}
+    assert web.get(URL).json() == {"url": None, "telegram": None, "setup": EMPTY, "repo": None}
     db.add(TgChannel(client_id=client_id, status="active", bot_username="b", chat_id="-1001", chat_username="kuhni"))
     db.commit()
     r = web.put(URL, json={"url": BY_ID + "?share=1"}, headers=H)
     assert (r.status_code, r.headers["cache-control"]) == (200, "no-store")
-    assert r.json() == {"url": BY_ID, "telegram": "kuhni", "setup": EMPTY}
+    assert r.json() == {"url": BY_ID, "telegram": "kuhni", "setup": EMPTY, "repo": None}
     assert web.put(URL, json={"url": BY_ID}, headers=H).status_code == 200  # повтор журнал не множит
     r = web.put(URL, json={"url": "https://dzen.ru/a/azIxYV4m3T8yAuua"}, headers=H)
     assert (r.status_code, r.json()) == (422, {"error": "bad_url"})

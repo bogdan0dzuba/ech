@@ -2,7 +2,8 @@
 
 Дзен забирает посты из Telegram-канала сам, через своего бота, или полные статьи лентой с сайта (`dzen_feed`). Echo AI в
 Дзен не обращается: адрес канала, число подписчиков и ответ Дзена о ленте называет владелец проекта. Метатег
-подтверждения сайта ставим и проверяем мы (`dzen_setup`).
+подтверждения сайта ставим и проверяем мы (`dzen_setup`). Файл ленты в репозиторий сайта кладет `dzen_repo`, здесь
+только разрешение того, кто решает: владельца проекта или вошедшего клиента.
 """
 import re
 import threading
@@ -16,8 +17,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import dzen_feed, dzen_setup, service_hold, tg_channel
-from echo_api.api_routes import Current, current, owner
+from echo_api import client_seat, dzen_feed, dzen_repo, dzen_setup, service_hold, tg_channel
+from echo_api.api_routes import Current, current, owner, permits
 from echo_api.database import get_db
 from echo_api.models import AuditLog, Client, now
 from echo_api.publishing import restore_guard
@@ -56,6 +57,7 @@ def _view(db: Session, client_id) -> dict:
     return {"url": db.scalar(select(Client.dzen_url).where(Client.id == client_id)),
             "setup": {"site": host, "via": via, **dzen_setup.view(dzen_setup.current(db, client_id, host)),
                       "ask": news and news[0]},
+            "repo": dzen_repo.view(db, client_id),
             "telegram": row.chat_username if row is not None and row.status in ("active", "needs_action") else None}
 
 
@@ -111,6 +113,17 @@ def _lock(db: Session, cur: Current) -> Client:
     return db.get_one(Client, cur.client.id, populate_existing=True)
 
 
+def _lock_giver(db: Session, cur: Current, on: bool) -> None:
+    """Разрешение писать на сайт дает тот, кто решает (решение 1688), выключить может и ведущий сотрудник. Проверка
+    повторяется под блокировкой: пока запрос шел, клиент мог войти в кабинет или потерять вход."""
+    held = svc.lock_owner(db, cur.user.id, cur.client.id)
+    if cur.role != "owner":
+        held = client_seat.may_consent(db, cur.client.id, cur.user.id)
+    if not held or on and not client_seat.decides(db, cur.user, cur.role, cur.client.id):
+        db.rollback()
+        raise HTTPException(403, "client_decides" if held else "owner_only")
+
+
 def _log(db: Session, cur: Current, action: str, **detail) -> None:
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client", action=action,
                     detail=detail))
@@ -149,10 +162,11 @@ class TagBody(BaseModel):
     site: StrictStr | None = Field(default=None, max_length=300)
 
 
-def _setup_host(db: Session, cur: Current, shown: str | None = None) -> str:
+def _setup_host(db: Session, cur: Current, shown: str | None = None, lock=_lock) -> str:
     """Имя сайта, к которому относятся шаги. Вызывают под блокировкой проекта. shown: сайт на экране клиента. Сайт
     сменили, а вкладка открыта с прежним: отметка легла бы не на тот сайт."""
-    client = _lock(db, cur)
+    lock(db, cur)
+    client = db.get_one(Client, cur.client.id, populate_existing=True)
     host = dzen_setup.host_of(db, client.id)
     if service_hold.is_held(db, client.id, service_hold.FULL):
         raise _Refusal("service_hold", 409)
@@ -275,5 +289,41 @@ def save_steps(body: StepsBody, cur: Current = Depends(owner), db: Session = Dep
         _log(db, cur, "dzen_feed_status", status=body.status)
     if values:
         dzen_setup.change(db, cur.client.id, host, cur.user.id, **values)
+    db.commit()
+    return reply(_view(db, cur.client.id))
+
+
+class RepoBody(BaseModel):
+    """Разрешение поставить ленту файлом в репозиторий. version: какой текст человек видел, site: о каком сайте."""
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    version: StrictStr = Field(max_length=32)
+    site: StrictStr = Field(max_length=300)
+
+
+@router.put("/repo")
+def allow_repo(body: RepoBody, cur: Current = Depends(current), db: Session = Depends(get_db)):
+    permits(True, cur, db)
+    try:
+        _setup_host(db, cur, body.site, lambda db, cur: _lock_giver(db, cur, True))
+        if service_hold.is_held(db, cur.client.id):  # на сайт клиента не пишем уже на легкой ступени
+            raise _Refusal("service_hold", 409)
+        if body.version != dzen_repo.VERSION:
+            raise _Refusal("consent_outdated", 409)
+        where = dzen_repo.place(db, cur.client.id)
+        if where is None:
+            raise _Refusal("no_access", 409)
+    except _Refusal as e:
+        return _refuse(db, e)
+    dzen_repo.allow(db, cur.client.id, cur.user.id, where)
+    db.commit()
+    return reply(_view(db, cur.client.id))
+
+
+@router.delete("/repo")
+def forbid_repo(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Выключить можно и под остановкой."""
+    permits(False, cur, db)
+    _lock_giver(db, cur, False)
+    dzen_repo.forbid(db, cur.client.id, cur.user.id)
     db.commit()
     return reply(_view(db, cur.client.id))

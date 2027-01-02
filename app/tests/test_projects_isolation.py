@@ -418,6 +418,7 @@ ISOLATION = {
     "post_call": ROUTE + " (призыв в посте соцсети); чтение: " + WORKER,
     "call_template": ROUTE + " (подписи под именем, /api/signatures)",
     "dzen_setup": ROUTE + " (шаги подключения Дзена); чтение: " + WORKER,
+    "dzen_repo_feed": ROUTE + " (разрешение на ленту Дзена в репозитории); запись: " + WORKER,
     "draft_version": ROUTE + " (версии черновика поста)",
     "draft_picture": ROUTE + " (картинки поста по описанию клиента)",
     "picture_template": ROUTE + " (описания картинок)",

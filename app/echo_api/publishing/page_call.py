@@ -25,15 +25,18 @@ _MD = re.compile(r"([\\`*_\[\]<>#+!~|&$%:-])")
 
 
 def feed(db: Session, client_id) -> str:
-    """Кто ставит подпись в ленту, которую принял Дзен: blog (блог на поддомене), plugin (WordPress) или пусто: Дзен
-    ленту не принял либо собирает ее не Echo AI."""
-    from echo_api import dzen_feed, dzen_setup  # по месту: они сами читают подключение публикации
+    """Кто ставит подпись в ленту, которую принял Дзен: blog (блог на поддомене), plugin (WordPress), repo (наш файл в
+    репозитории сайта) или пусто: Дзен ленту не принял либо собирает ее не Echo AI."""
+    from echo_api import dzen_feed, dzen_repo, dzen_setup  # по месту: они сами читают подключение публикации
 
     client = db.get(Client, client_id)
     if client is None or not dzen_setup.accepted(db, client):
         return ""
     url, managed, _ = dzen_feed.place(db, client_id)
-    return "blog" if managed else "plugin" if dzen_feed.by_plugin(db, client_id, url) is not None else ""
+    if managed:
+        return "blog"
+    return "plugin" if dzen_feed.by_plugin(db, client_id, url) is not None else "repo" if dzen_repo.feeds(
+        db, client_id) else ""
 
 
 def shared(db: Session, client_id) -> bool:
@@ -66,10 +69,11 @@ def _by_plugin(db: Session, client_id) -> bool:
 
 def _in_feed(db: Session, art: Article, pub: Publication | None, via: str) -> bool:
     """Страница под отрасль или услугу это предложение: в ленту она не идет (site/lib/client-blog.mjs, feedPosts; для
-    плагина off_feed). Статьи, которую вставил человек, в ленте нет: блог и плагин берут только выпущенное Echo AI."""
+    плагина off_feed; для файла в репозитории dzen_repo.build). Статьи, которую вставил человек, в ленте нет: ленты
+    берут только выпущенное Echo AI."""
     if pub is not None and pub.mode == "manual":
         return False
-    return via in ("plugin", "blog") and not service_topics.is_offer(db, art)
+    return via in ("plugin", "blog", "repo") and not service_topics.is_offer(db, art)
 
 
 def stamp(db: Session, art: Article, pub: Publication) -> dict:

@@ -461,8 +461,10 @@ def _article_window(ctx) -> dict:
     if closed is not None:
         return {"reason": _closed_reason(closed)}
     final = article_results.final_days(ctx.db, ctx.client_id)
-    if final is None or not article_results.search_was_read(ctx.db, ctx.client_id):
+    if not article_results.search_was_read(ctx.db, ctx.client_id):
         return {"reason": "monitoring_not_enabled"}
+    if final is None:
+        return {"reason": "days_not_final"}
     known, unknown = _published_known(ctx)
     if not known and not unknown:
         return {"reason": "no_articles"}

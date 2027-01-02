@@ -575,7 +575,7 @@ def _metrika_days(api, token: str, counter: int, first: date, last: date, lead_i
             free = None  # противоречивый ответ: этого числа нет
         out[d] = {"visits": visits, "visits_no_robots": free, "leads": leads,
                   "leads_set": fp if leads is not None else None}
-    # нулевой день: визитов нет, значит и людей нет, что бы ни ответил отчет с фильтром; заявки ноль при посчитанных целях
+    # нулевой день: визитов нет, значит и людей нет, что бы ни ответил отчет с фильтром; заявки ноль, если цели считали
     zero = {"visits": 0, "visits_no_robots": 0, "leads": 0 if count_goals else None,
             "leads_set": fp if count_goals else None}
     return _proven_zeros(zero_gaps(out, zero, known), zeros_from, last)
@@ -820,8 +820,9 @@ def fill_humans(factory, client_id, subject: str, yandex, tokens: dict, budget: 
     """Дочитать визиты без роботов дням, где есть только все визиты (Issue #2166). Остальные числа дня, происхождение и
     время чтения прежние. Ежедневный сбор читает один новый день: ходили только роботы, и отчет с фильтром пуст целиком,
     а пустой отчет ничего не доказывает. Здесь он читается не меньше чем за HUMANS_SPAN дней. Счетчики дней говорят
-    причину: humans_zero_day (визитов не было), humans_robots_only (строки дня в отчете нет), humans_late (число есть,
-    тогда не записалось), humans_over (людей больше, чем визитов: не пишем), humans_no_report (отчета без роботов нет)."""
+    причину: humans_zero_day (визитов не было), humans_robots_only (строки дня в отчете нет), humans_late (число
+    есть, тогда не записалось), humans_over (людей больше, чем визитов: не пишем), humans_no_report (отчета без
+    роботов нет)."""
     counts: Counter = Counter()
     last = today - timedelta(days=DAY_SOURCES["goals"])
     with factory() as db:

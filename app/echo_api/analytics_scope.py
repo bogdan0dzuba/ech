@@ -257,7 +257,7 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     засчитывается, только когда он прочитан окончательным (read_age не меньше article_results.final_days): нет такого
     дня внутри периода, числа периода нет (не ноль). Последние дни, которые Яндекс еще досчитывает, число не прячут
     (Issue #2089): сумма по последний окончательный день (scope.data_to), остальные дни missing и посчитаны в
-    days_missing, прежний период той же длины, что посчитанная часть. Считаются только вышедшие и не снятые
+    days_missing, прежний период это те же дни недели, что у посчитанной части. Считаются только вышедшие и не снятые
     статьи: до выхода первой статьи день не наш (state empty, не ноль), окно без наших статей дает no_articles, прежнее
     окно, начатое до первой статьи, не сравнивается. Дни хранятся QA_RETAIN_DAYS: окно старше этого не считается
     (older_than_history). not_covered: статьи, у которых за окончательный день окна нет строки (вне охвата чтения)."""
@@ -328,8 +328,9 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
         tail = [point(until + timedelta(days=i)) for i in range(1, (last - until).days + 1)]
         pts += tail
         cur_w.update(to=last.isoformat(), days=n, days_missing=cur_w["days_missing"] + len(tail))
-    counted = (until - first).days + 1
-    prev_first = first - timedelta(days=counted)
+    # прежний период начинается на n дней раньше: те же дни недели, что у посчитанной части, и столько же дней
+    prev_first, prev_last = first - timedelta(days=n), until - timedelta(days=n)
+    pubs = {pid: day for pid, day in pubs.items() if day <= until}  # вышедших позже в сумме нет
     out["metrics"] = _metrics("search", ("impressions", "clicks", "ctr"))
     not_covered = sum(1 for pid, day in pubs.items()
                       if any(d >= day and d not in rows_of.get(pid, ()) for d in final_days))
@@ -348,7 +349,7 @@ def _yandex_echo(db: Session, client_id, out: dict, body: dict, period: str) -> 
     if prev_first < today_msk() - timedelta(days=article_results.QA_RETAIN_DAYS):
         out["compare_reason"] = "older_than_history"
         return out
-    prev_w, prev_pts = window(prev_first, first - timedelta(days=1))
+    prev_w, prev_pts = window(prev_first, prev_last)
     out["previous_days"] = prev_pts
     if prev_w["days_without_articles"]:
         out["compare_reason"] = "before_first_article"  # прежнее окно начато до первой статьи: не сравнивается

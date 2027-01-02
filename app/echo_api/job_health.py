@@ -130,7 +130,8 @@ def ok(job: str, now: Optional[datetime] = None) -> None:
 def failed(job: str, error: str, now: Optional[datetime] = None) -> None:
     moment = now or datetime.now(UTC)
     values = {"last_run_at": moment, "last_error_at": moment, "error": error[:64]}
-    same = JobHealth.last_error_at >= moment - GAP
+    # выключенные выводы снимает только `ok`: суточный сбор мог пропустить ночь или прийти позже
+    same = JobHealth.error.startswith(OFF) if error.startswith(OFF) else JobHealth.last_error_at >= moment - GAP
     _upsert(job, values | {"errors": 1, "failing_since": moment}, values | {
         "errors": case((same, JobHealth.errors + 1), else_=1),
         "failing_since": case((same, JobHealth.failing_since), else_=moment),
@@ -220,7 +221,9 @@ def _state(row: JobHealth, moment: datetime) -> Optional[str]:
     job = JOBS[row.job]
     if job.sweep and moment - row.last_run_at >= job.limit:
         return "silent"
-    if (row.error or "").startswith((LOST, OFF)):
+    if (row.error or "").startswith(OFF):
+        return "late"
+    if (row.error or "").startswith(LOST):
         return "late" if row.last_error_at and moment - row.last_error_at <= GAP else None
     if row.failing_since is None or row.last_error_at is None or moment - row.last_error_at > RECENT:
         return None
@@ -240,8 +243,8 @@ def _reason(row: JobHealth, state: str) -> str:
     if error.startswith(LOST):
         return "отчет клиента собран, но в очередь Telegram не поставлен, повтора не будет"
     if error.startswith(OFF):
-        return ("Яндекс менял числа почти двухнедельной давности сразу у нескольких сайтов, выводы о статьях по Яндексу "
-                "у всех клиентов остановлены")
+        return ("Яндекс менял числа почти двухнедельной давности сразу у нескольких сайтов, выводы о статьях по "
+                "Яндексу у всех клиентов остановлены")
     if error.startswith(ALL):
         error, why = error[len(ALL):], "проход идет, но удачных результатов нет, "
     return "%sошибок подряд: %d%s" % (why, row.errors, " (%s)" % error if error else "")
@@ -271,7 +274,7 @@ def current(db, moment: datetime) -> tuple[list[JobHealth], list[JobHealth], lis
     rows = [row for row in db.scalars(select(JobHealth).order_by(JobHealth.job)) if row.job in JOBS]
     silent = [row for row in rows if _state(row, moment) == "silent"]
     failing = [row for row in rows if row.errors and row not in silent
-               and not ((row.error or "").startswith((LOST, OFF)) and _state(row, moment) is None)]  # давняя потеря
+               and not ((row.error or "").startswith(LOST) and _state(row, moment) is None)]  # давняя потеря
     return [row for row in rows if not JOBS[row.job].event], silent, failing
 
 

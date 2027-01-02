@@ -491,8 +491,9 @@ def test_lost_shared_threshold_is_noted_for_the_team_and_taken_back(db, monkeypa
         return db.get(JobHealth, "yandex").error
     ids = put_runs(db, 13, None)
     assert state() is None  # один сайт: общий порог есть
-    db.execute(YandexQaRun.__table__.update().where(YandexQaRun.client_id == ids[1], YandexQaRun.read_day ==
-                                                    READ.date() + timedelta(days=6)).values(revised_days=1, revised_age=13))
+    sixth = READ.date() + timedelta(days=6)
+    db.execute(YandexQaRun.__table__.update().where(YandexQaRun.client_id == ids[1], YandexQaRun.read_day == sixth)
+               .values(revised_days=1, revised_age=13))
     db.commit()
     assert state() == "off:no_final_day"
     monkeypatch.setattr(ar, "FINAL_DAYS", 14)

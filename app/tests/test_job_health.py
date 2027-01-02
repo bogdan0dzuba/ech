@@ -716,12 +716,14 @@ def test_lost_report_is_told_at_once_and_nothing_hides_it(db, team, monkeypatch,
 def test_switched_off_conclusions_are_told_once_until_they_come_back(db, team):
     """Issue #2147: общий порог дней Яндекса пропал. Суточный сбор подтверждает это каждую ночь, сообщение одно."""
     start = datetime.now(UTC) - 7 * 24 * HOUR
-    for night in range(3):
-        job_health.off("yandex", "no_final_day", start + night * 24 * HOUR)
-        assert report(start + night * 24 * HOUR) == 1
+    for hours in (0, 27, 48):  # сбор приходит в разное время
+        job_health.off("yandex", "no_final_day", start + hours * HOUR)
+        assert report(start + hours * HOUR) == 1
     assert len(team) == 1 and "выводы о статьях по Яндексу у всех клиентов остановлены" in team[0]
     assert "пробовать сам" not in team[0]
-    assert "yandex/3/off:no_final_day" in job_health.summary(db, start + 48 * HOUR)
+    job_health.off("yandex", "no_final_day", start + 71 * HOUR + timedelta(days=2))  # две ночи сбора не было
+    assert report(start + 72 * HOUR + timedelta(days=2)) == 1 and len(team) == 1
+    assert "yandex/4/off:no_final_day" in job_health.summary(db, start + 5 * 24 * HOUR + 3 * HOUR)
     job_health.ok("yandex", start + 72 * HOUR)
     assert report(start + 72 * HOUR) == 0 and "failing=-" in job_health.summary(db, start + 72 * HOUR)
     job_health.off("yandex", "no_final_day", start + 96 * HOUR)

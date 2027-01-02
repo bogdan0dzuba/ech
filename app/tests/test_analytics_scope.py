@@ -342,7 +342,7 @@ def yandex_read_once(db, cid, until_age, days=56):
 
 def test_last_days_yandex_still_counts_do_not_hide_the_period(web, db, cid, monkeypatch):
     """Issue #2089: порог 8 дней, период кончается три дня назад. Сумма по последний окончательный день, остальные дни
-    названы, прежний период той же длины, что посчитанная часть."""
+    названы, прежний период это те же дни недели, что у посчитанной части."""
     monkeypatch.setattr(article_results, "FINAL_DAYS", 8)
     end = yandex_read_once(db, cid, 0)
     body = periods(web, "search", "28", scope="echo")
@@ -352,7 +352,19 @@ def test_last_days_yandex_still_counts_do_not_hide_the_period(web, db, cid, monk
     assert (body["current"]["days"], body["current"]["days_missing"]) == (28, 6)
     assert len(body["days"]) == 28 and [d["state"] for d in body["days"][-7:]] == ["ok"] + ["missing"] * 6
     assert body["previous"]["days"] == 22 and body["previous"]["values"]["impressions"] == 110
+    first = date.fromisoformat(body["current"]["from"])
+    assert body["previous"]["from"] == (first - timedelta(days=28)).isoformat()
     assert body["changes"]["impressions"]["pct"] == 100.0 and len(body["previous_days"]) == 22
+
+
+def test_article_published_after_the_counted_days_is_not_in_the_coverage(web, db, cid, monkeypatch):
+    """Старая статья вне охвата, новая вышла после последнего посчитанного дня: ноль не выдается за ее показы."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 8)
+    yandex_read_once(db, cid, 0)
+    db.execute(ArticleSearchDay.__table__.delete())
+    published(db, cid, "b", today() - timedelta(days=4), url="https://example.ru/blog/b/")
+    scope = periods(web, "search", "28", scope="echo")["scope"]
+    assert (scope["articles"], scope["not_covered"]) == (1, 1)  # экран пишет «нет данных», когда вне охвата все
 
 
 def test_days_lost_by_a_stopped_collection_still_hide_the_period(web, db, cid, monkeypatch):

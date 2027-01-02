@@ -338,7 +338,8 @@ def test_final_day_of_yandex_is_named_without_numbers(db, monkeypatch):
                            revised_days=2 if i == 3 else 0, revised_age=5 if i == 3 else None))
     db.commit()
     line, = lines_of(summary(db), "yandex final day:")
-    assert "days=6 basis=measured runs=7/7 revised_runs=1 revised_days=2 oldest=5 sites=1 confirmed=- sites_unset=0" in line and len(line) <= 300
+    assert ("days=6 basis=measured runs=7/7 revised_runs=1 revised_days=2 oldest=5 sites=1 confirmed=- sites_unset=0"
+            in line) and len(line) <= 300
     monkeypatch.setattr(numbers_summary.article_results, "FINAL_DAYS", 14)
     assert "qa_threshold_unset=1 days=- basis=manual" in summary(db)
 

@@ -1578,7 +1578,8 @@ def test_single_new_day_of_robots_only_is_zero_humans(web, db, client, gw):
     counts = run_client(db, client, gw, api, day=t)
     data = days_rows(db, client)[end].data
     assert (data["visits"], data["visits_no_robots"], counts["humans_robots_only"]) == (10, 0, 1)
-    assert [c for c in api.calls if c[0] == "daily"][-1] == ("daily", end - timedelta(days=27), end, ya.METRIKA_NO_ROBOTS)
+    last = [c for c in api.calls if c[0] == "daily"][-1]
+    assert last == ("daily", end - timedelta(days=27), end, ya.METRIKA_NO_ROBOTS)
     api.calls.clear()
     run_client(db, client, gw, api, day=t)
     assert not [c for c in api.calls if c[0] == "daily"]  # пропусков нет: лишнего запроса нет
@@ -1619,7 +1620,33 @@ def test_missed_humans_are_read_later_and_impossible_ones_are_not_written(web, d
     assert (counts["humans_late"], counts["humans_over"]) == (1, 1)
 
 
-@pytest.mark.parametrize("api", [Filtered(sampled=True), Filtered(robots=[today() - timedelta(days=i) for i in range(200)])])
+def test_filled_humans_stay_within_client_source_counter_and_day(web, db, client, gw):
+    """Тот же день у другого клиента с тем же счетчиком, у прежнего счетчика, другого источника и оперативных чисел."""
+    from test_metrika_collect import make_client
+
+    from echo_api import numbers_summary
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    other = make_client(db, 7, "TOKEN-O", COUNTER)
+    blank = {"visits": 4, "visits_no_robots": None, "leads": None, "leads_set": None}
+    keys = [(other, "goals", str(COUNTER), "day"), (client, "goals", "555", "day"),
+            (client, "goals", str(COUNTER), "fresh"), (client, "google_traffic", str(COUNTER), "day")]
+    for cid, source, subject, grain in keys:
+        db.add(SiteMetricHistory(client_id=cid, source=source, subject=subject, grain=grain, day=end,
+                                 origin="observed", data=blank, fetched_at=now()))
+    db.commit()
+    assert numbers_summary._human_gaps(db, client, str(COUNTER)) == "0"  # пропуск соседа сюда не попадает
+    visits_day(db, client, end, visits=10, visits_no_robots=None)
+    assert run_client(db, client, gw, FakeYandex(), day=t)["humans_late"] == 1
+    db.expire_all()
+    for cid, source, subject, grain in keys:
+        assert md.day_rows(db, cid, source, subject, end, end, grain)[end].data == blank, (source, subject, grain)
+    assert numbers_summary._human_gaps(db, other, str(COUNTER)) == "1"
+
+
+@pytest.mark.parametrize("api", [Filtered(sampled=True),
+                                 Filtered(robots=[today() - timedelta(days=i) for i in range(200)])])
 def test_sampled_or_empty_filtered_report_proves_nothing(web, db, client, gw, api):
     t = today()
     run_client(db, client, gw, FakeYandex(), day=t)

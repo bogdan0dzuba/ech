@@ -39,6 +39,7 @@ function postText(p: ImprovedPage): string | null {
 /** Что стало со страницей: словами и без вывода, которого числа не доказывают. */
 export function improveText(p: ImprovedPage, running = true): string {
   if (!running && p.status === "returning") return "Прежний заголовок пока не вернули: улучшение страниц приостановлено.";
+  if (!running && p.status === "applying") return "Новый заголовок отправили. Появился ли он на сайте, пока не проверяем: улучшение страниц приостановлено.";
   const post = p.wordpress ? postText(p) : null;
   if (post) return post;
   if (p.status === "applying") return "Правку отправили в репозиторий, ждем, когда новый заголовок появится на сайте.";

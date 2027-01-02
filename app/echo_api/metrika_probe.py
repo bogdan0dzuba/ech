@@ -16,7 +16,8 @@ READ ONLY): токен у границы срока это отказ `token_exp
 18.12.2026, ветка chatgpt/article-pilot-20261218, коммит 0ae41e4, раздел 4; в main этих файлов нет), следующая только
 после успеха той, от которой она зависит; успех: HTTP 200, форма ответа понятна,
 выборки нет (accuracy=full, sampled=false):
-- m0, m1: параметры счетчика (с дополнительным полем publisher и без): часовой пояс, признаки контентной аналитики;
+- m0, m1: параметры счетчика (с дополнительным полем publisher_options и без): часовой пояс, признаки контентной
+  аналитики;
 - v0 -> v1 -> v1g: визиты по странице входа, затем поиск без роботов, затем с отмеченной целью заявки;
 - p0 -> p1 -> p2 -> p2b -> p2c: просмотры материалов по адресу, затем доскроллы и дочтения (проверка 0 <= R <= S <= V),
   время (сумма, среднее) и посетители;
@@ -30,12 +31,13 @@ READ ONLY): токен у границы срока это отказ `token_exp
   Самих значений нет.
 Полная остановка клиента (service_hold: заявка на удаление одобрена или просрочена, клиент закрыт или удален): отказ
 `service_hold` до обращения к Метрике, как у сборщика (#627).
-Контентная аналитика явно выключена (publisher.enabled = false в параметрах счетчика): пробы p и s не идут
+Контентная аналитика явно выключена (publisher_options.enabled = false в параметрах счетчика): пробы p и s не идут
 (`skipped reason=content_off`), включение это действие владельца на счетчике, мы его не делаем.
 
 Журнал Actions публичный (Issue #180, решения 110 и 133): наружу строки `<проба>: ключ=значение ...` только из закрытых
 наборов: HTTP-статус, закрытый код ошибки Метрики (error_type, [a-z_]), число строк отчета, признаки (выборка,
-округление числа строк, наличие поля в ответе, порядок R <= S <= V, наличие ключа publisher). Адресов страниц, значений
+округление числа строк, наличие поля в ответе, порядок R <= S <= V, настройка контентной аналитики: включена ли и
+какая разметка, право аккаунта на счетчик, выдано ли право записи). Адресов страниц, значений
 группировок, значений показателей (посетители, просмотры), номеров счетчика и целей, токена и текстов ответов нет.
 Нет данных = «нет данных»: проба без строк это `rows=0`, не «работает» и не «не работает» (200 при пустой выдаче
 подтверждает только синтаксис в этом контексте).
@@ -56,6 +58,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import article_reading, crypto, lead_goals, service_hold
 from echo_api import connections as conns
+from echo_api import yandex_oauth as y
 from echo_api.models import Site
 from echo_api.yandex_api import (
     METRIKA_COUNTER,
@@ -170,6 +173,11 @@ def _etype(data: dict) -> str:
     return raw if isinstance(raw, str) and _ETYPE_RE.fullmatch(raw) else "-"
 
 
+def _word(raw) -> str:
+    """Слово настройки Метрики как есть (json-ld и json_ld различимы), остальное «other»."""
+    return raw.lower() if isinstance(raw, str) and _SCHEMA_RE.fullmatch(raw) else "other"
+
+
 def _counter_fields(data: dict, cid: int) -> tuple[tuple, bool, object]:
     """Поля пробы параметров счетчика, признак успеха и признак «контентная аналитика включена» (1, 0 или None)."""
     counter = data.get("counter")
@@ -181,15 +189,18 @@ def _counter_fields(data: dict, cid: int) -> tuple[tuple, bool, object]:
         same = False
     name = counter.get("time_zone_name")
     offset = counter.get("time_zone_offset")
-    pub = counter.get("publisher")
+    pub = counter.get("publisher_options")
     enabled = None
-    schema = "-"
+    schema = options = "-"
     if isinstance(pub, dict):
+        listed = pub.get("schema_options")
+        if isinstance(listed, list):
+            options = "+".join(_word(x) for x in listed[:5]) or "none"
         if "enabled" in pub and (isinstance(pub["enabled"], bool) or pub["enabled"] in (0, 1)):
             enabled = int(bool(pub["enabled"]))
         raw = pub.get("schema")
         if isinstance(raw, str):
-            schema = re.sub(r"[^a-z]+", "_", raw.lower())[:24] if _SCHEMA_RE.fullmatch(raw) else "other"
+            schema = _word(raw)
     keys = sum(1 for k in counter if isinstance(k, str) and "publisher" in k.lower())
     fields = (
         ("id_ok", int(same)),
@@ -199,6 +210,8 @@ def _counter_fields(data: dict, cid: int) -> tuple[tuple, bool, object]:
         ("pub_keys", keys),
         ("pub_on", "-" if enabled is None else enabled),
         ("pub_schema", schema),
+        ("pub_options", options),
+        ("perm", _word(counter.get("permission")) if counter.get("permission") is not None else "-"),
     )
     return fields, same, enabled
 
@@ -310,7 +323,7 @@ def run_probe(api, token: str, counter: int, goal_ids, today: date, host: str, p
         results.append(Result(label, False, (("skipped", reason),)))
         done[label] = False
 
-    plan = [("m0", None), ("m1", {"field": "publisher"}), *((s.label, s) for s in STEPS)]
+    plan = [("m0", None), ("m1", {"field": "publisher_options"}), *((s.label, s) for s in STEPS)]
     for label, spec in plan:
         if halted:
             skip(label, halted)
@@ -374,7 +387,8 @@ class Refused(Exception):
 
 
 def load_target(db: Session, label: str):
-    """(токен, номер счетчика, номера целей заявок) сайта по метке. Только чтение базы, токен не обновляется."""
+    """(токен, номер счетчика, номера целей заявок, выдано ли право записи) сайта по метке. Только чтение базы, токен
+    не обновляется."""
     host = ALLOWED.get(label)
     if host is None:
         raise Refused("site_not_allowed")
@@ -405,7 +419,8 @@ def load_target(db: Session, label: str):
         raise Refused("key_unavailable") from None
     except crypto.CryptoError:
         raise Refused("unreadable") from None
-    return token, int(site.metrika_counter_id), lead_goals.chosen(site)
+    can_write = y.WRITE_SCOPE in (conn.scopes or "").split()
+    return token, int(site.metrika_counter_id), lead_goals.chosen(site), can_write
 
 
 def main(argv=None, api=None, engine=None, today: date | None = None) -> int:
@@ -440,11 +455,13 @@ def main(argv=None, api=None, engine=None, today: date | None = None) -> int:
     finally:
         if own:
             engine.dispose()
-    token, counter, goals = target
+    token, counter, goals, can_write = target
     if api is None:
         from echo_api.yandex_api import YandexApi
         api = YandexApi()
-    print("\n".join(render(label, run_probe(api, token, counter, goals, today, ALLOWED[label]), today)))
+    lines = render(label, run_probe(api, token, counter, goals, today, ALLOWED[label]), today)
+    lines.insert(1, "a0: write_scope=%d" % can_write)
+    print("\n".join(lines))
     return 0
 
 

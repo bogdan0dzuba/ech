@@ -29,11 +29,11 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Какую версию выкатить: main или полный sha коммита из main (ветки не принимаются, Issue 617)'
+        description: 'Какую версию выкатить: main или полный sha коммита из main (ветки не принимаются, Issue 617). С rollback: полный sha релиза, на который откатиться; main: на предыдущий'
         default: main
         required: true
       rollback:
-        description: 'Только откатить на предыдущий релиз (сборка не нужна)'
+        description: 'Только откатить: на предыдущий релиз или на релиз из ref (сборка не нужна; список релизов печатает «Независимая проверка сервера»)'
         type: boolean
         default: false
 
@@ -753,9 +753,13 @@ jobs:
           printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config
           chmod 600 ~/.ssh/config
       - name: Откат и проверка (сайт и API подтверждаются версией, откат фиксируется по status)
+        env:
+          TARGET: ${{ inputs.ref }}
         run: |
           rc=0
-          ops/deploy-recover.sh manual-rollback || rc=$?
+          # ref = main (значение по умолчанию): предыдущий релиз; иначе полный sha отработавшего релиза (Issue 2049)
+          if [ "${TARGET:-main}" = main ]; then ops/deploy-recover.sh manual-rollback || rc=$?
+          else ops/deploy-recover.sh manual-rollback "$TARGET" || rc=$?; fi
           want=$(ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/deploy-switch status" | sed -n 's/^current=//p' || true)
           ssh $SSH_OPTS echo "printf '%s\n' '$(date -u +%FT%TZ) run=${{ github.run_id }} manual-rollback to=${want:-none} result=$rc' >> /var/log/echo-deploy/deploy.log" || true
           exit "$rc"
@@ -768,3 +772,32 @@ jobs:
     needs: [deploy, blog-deliver]
     if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.deploy.outputs.switched == 'true' }}
     uses: ./.github/workflows/live-checks.yml
+
+  # Красные живые проверки видит команда, а не только тот, кто открыл Actions (Issue 2048, п. 3): итог уходит на сервер, и
+  # сторож echo-watch пишет в чат оповещений со ссылкой на этот запуск, а после зеленых проверок сообщает, что прошло.
+  live-checks-result:
+    name: Итог живых проверок команде
+    needs: [verify, deploy, live-checks]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.deploy.result == 'success' && needs.live-checks.result != 'skipped' && needs.live-checks.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/site-live
+      - name: SSH (секреты не печатаются)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: bash scripts/site-live/ssh-setup.sh
+      - name: Передать итог сторожу сервера
+        env:
+          RESULT: ${{ needs.live-checks.result == 'success' && 'ok' || 'red' }}
+        run: ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl live-checks $RESULT $GITHUB_RUN_ID"

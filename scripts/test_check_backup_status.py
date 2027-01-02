@@ -57,6 +57,18 @@ class Check(unittest.TestCase):
         code, msgs = C.evaluate(status() + "\n== сторож\n" + lines + "\n== дальше\nunsent: 9", NOW)
         return code, [m for m in msgs if "сторож" in m]
 
+    def test_room_thresholds_do_not_turn_red(self):
+        def room(body):
+            code, msgs = C.evaluate(status() + "\n== запас\n" + body + "\n== дальше\ndb-mb: 9999", NOW)
+            self.assertEqual(code, 0, msgs)
+            return msgs[-3:]
+        self.assertEqual(room("db-mb: 999\npictures-mb: 499\nconnections: 69\nconnections-max: 100"),
+                         ["ok: база, МБ: 999, порог 1000", "ok: картинки в базе, МБ: 499, порог 500", "ok: соединения базы: 69, порог 70"])
+        self.assertEqual(room("db-mb: 1000\npictures-mb: 500\nconnections: 70"),
+                         ["ПОРОГ: база, МБ: 1000, порог 1000", "ПОРОГ: картинки в базе, МБ: 500, порог 500", "ПОРОГ: соединения базы: 70, порог 70"])
+        self.assertFalse([m for m in room("db-mb: нет") if not m.endswith("нет данных")])
+        self.assertIn("заметка: на сервере echo-ctl без раздела «запас»", C.evaluate(status(), NOW)[1])
+
     def test_guard_in_order(self):
         self.assertEqual(self.guard(), (0, ["ok: сторож сервера: проход 5 мин назад"]))
         self.assertEqual(self.guard(at=NOW - 45 * 60, chat=NOW - 3 * 3600)[0], 0)  # ровно на пределе

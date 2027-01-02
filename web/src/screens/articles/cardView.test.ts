@@ -59,6 +59,7 @@ describe("состояние страницы в Яндексе и систем�
   it("система закрыта: причина словами", () => {
     expect(systemState({ google: "not_connected", min_age_days: 14, items: [] }, "google")).toEqual({ ok: false, reason: "не подключено" });
     expect(systemState({ google: "ok", min_age_days: 14, items: [] }, "yandex")).toEqual({ ok: false, reason: "сбор еще не включен" });
+    expect(systemState({ google: "ok", yandex: "threshold_unset", min_age_days: 14, items: [] }, "yandex")).toEqual({ ok: false, reason: "Яндекс еще уточняет числа" });
     expect(systemState(undefined, "google").ok).toBe(false);
   });
 });

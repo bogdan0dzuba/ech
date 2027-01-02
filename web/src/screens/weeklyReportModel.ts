@@ -113,6 +113,7 @@ export function articlesYandexText(y: NonNullable<WeeklyReport["articles"]>["yan
     return `${head}${early}: показов ${ru(y.impressions)}, переходов ${ru(y.clicks)}.${outside}`;
   }
   if (y.reason === "days_not_final") return "К сборке отчета Яндекс еще не досчитал эту неделю по страницам статей, поэтому этих чисел здесь нет.";
+  if (y.reason === "days_missing") return "Яндекс по страницам статей: за часть дней недели чисел нет, поэтому сумма не показана. Это не ноль.";
   return team ? "Чисел Яндекса по страницам статей нет: мониторинг запросов по адресам не включен." : null;
 }
 

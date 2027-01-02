@@ -67,6 +67,7 @@ describe("тексты отчета за неделю", () => {
     const off = { ...y, status: "no_data" as const, reason: "monitoring_not_enabled" };
     expect(articlesYandexText(off, false, dayWords)).toBeNull();
     expect(articlesYandexText(off, true, dayWords)).toContain("не включен");
+    for (const team of [false, true]) expect(articlesYandexText({ ...off, reason: "days_missing" }, team, dayWords)).toContain("за часть дней недели чисел нет");
   });
   it("у наблюдения только числа, по которым оно сработало", () => {
     const item = demo().signals.items.find((i) => i.rule === "near_top")!;

@@ -211,7 +211,7 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
   not_enabled: { text: "Правка страниц не включена", link: "/edit", linkText: "Включить" },
   not_available: { text: "Для вашего сайта пока недоступно" },
   not_collected: { text: "Яндекс по адресам статей пока не собираем" },
-  threshold_unset: { text: "Яндекс по адресам статей пока не собираем" },
+  threshold_unset: { text: "Яндекс еще уточняет числа по адресам статей" },
   not_final_yet: { text: "Яндекс еще досчитывает эти дни" },
   error: { text: "Сервис не ответил, повторим ночью" },
 };
@@ -220,6 +220,12 @@ const REASON_TEXT: Record<string, { text: string; link?: string; linkText?: stri
 export function reasonWhy(reason: string | null | undefined, service?: "yandex" | "google" | "metrika"): { text: string; link?: string; linkText?: string } {
   if (reason === "not_connected" && service) return { text: `${service === "google" ? "Google" : "Яндекс"} не подключен`, link: service === "google" ? "/connect?step=google" : "/connect", linkText: "Подключения" };
   return REASON_TEXT[reason ?? ""] ?? { text: "Нет данных" };
+}
+
+/** Плитка заявок всего сайта без числа. auto: цели выбрал сервис, в их выбор не зовем: выбранные руками он бы больше не обновлял. У отключенного сайта сбора нет, поэтому там auto = false. */
+export function leadsWhy(auto: boolean): { text: string; link?: string; linkText?: string } {
+  return auto ? { text: "Нет данных: цели выбраны автоматически, число появится после удачного сбора" }
+    : { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals", linkText: "Цели" };
 }
 
 const n0 = (n: number) => n.toLocaleString("ru-RU");

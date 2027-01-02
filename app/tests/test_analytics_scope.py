@@ -20,6 +20,7 @@ from echo_api.models import (
     ArticleSearchDay,
     ArticleWindow,
     ArticleWindowPage,
+    Client,
     Publication,
     Site,
     SiteEdit,
@@ -373,6 +374,23 @@ def test_days_lost_by_a_stopped_collection_still_hide_the_period(web, db, cid, m
     body = periods(web, "search", "28", scope="echo")
     assert (body["status"], body["reason"], body["current"], body["days"]) == ("no_data", "days_not_final", None, [])
     assert "data_to" not in body["scope"]
+
+
+def test_days_read_for_another_client_do_not_fill_ours(web, db, cid, monkeypatch):
+    """У соседа с тем же сайтом день прочитан, у нас нет: чужой день нашу сумму не закрывает."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    end = yandex_read_once(db, cid, 0)
+    other = Client(name="Сосед", slug="neighbour")
+    db.add(other)
+    db.flush()
+    day = end - timedelta(days=9)
+    row = db.get(YandexQaDay, (cid, day))
+    db.add(YandexQaDay(client_id=other.id, day=day, subject=HOST, read_at=now(), read_age=row.read_age,
+                       impressions=1000, clicks=50))
+    db.delete(row)
+    db.commit()
+    body = periods(web, "search", "28", scope="echo")
+    assert (body["status"], body["reason"]) == ("no_data", "days_not_final")
 
 
 def test_site_without_a_threshold_says_days_are_not_final(web, db, cid, monkeypatch):

@@ -474,6 +474,13 @@ def test_shared_threshold_needs_other_sites(db, ages, days):
     assert ar.measured_final(db)["days"] == days
 
 
+def test_site_whose_reads_measured_nothing_is_not_counted(db):
+    _, quiet = put_runs(db, 4, None)
+    db.execute(YandexQaRun.__table__.update().where(YandexQaRun.client_id == quiet).values(checked_days=0))
+    db.commit()
+    assert ar.measured_final(db)["sites"] == 1
+
+
 def test_two_projects_of_one_site_do_not_confirm_each_other(db):
     put_runs(db, 13, 13, None, hosts={0: "https:one.example:443", 1: "https:ONE.example:443/"})
     assert ar.measured_final(db)["days"] == 8

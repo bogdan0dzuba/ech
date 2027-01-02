@@ -494,6 +494,15 @@ def test_week_without_a_number_says_why(db, full, monkeypatch, options, reason):
     assert week_read(db, full, monkeypatch, **{"final": 8, **options}) == {"status": "no_data", "reason": reason}
 
 
+def test_week_days_read_for_another_client_do_not_fill_ours(db, full, monkeypatch):
+    other = Client(name="Сосед", slug="neighbour")
+    db.add(other)
+    db.flush()
+    db.add(YandexQaDay(client_id=other.id, day=W0 + timedelta(days=2), subject=HOST, read_at=NOW, read_age=9,
+                       impressions=50, clicks=0))
+    assert week_read(db, full, monkeypatch, 8, skip=(2,)) == {"status": "no_data", "reason": "days_missing"}
+
+
 def test_week_read_at_a_previous_site_is_not_summed(db, full, monkeypatch):
     db.execute(Site.__table__.update().where(Site.client_id == full).values(webmaster_host_id="https:new.example:443"))
     db.commit()

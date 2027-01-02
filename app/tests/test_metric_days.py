@@ -1629,7 +1629,7 @@ def test_filled_humans_stay_within_client_source_counter_and_day(web, db, client
     end = t - timedelta(days=3)
     run_client(db, client, gw, FakeYandex(), day=t)
     other = make_client(db, 7, "TOKEN-O", COUNTER)
-    blank = {"visits": 4, "visits_no_robots": None, "leads": None, "leads_set": None}
+    blank = {"visits": 40, "visits_no_robots": None, "leads": None, "leads_set": None}  # люди клиента сюда влезли бы
     keys = [(other, "goals", str(COUNTER), "day"), (client, "goals", "555", "day"),
             (client, "goals", str(COUNTER), "fresh"), (client, "google_traffic", str(COUNTER), "day")]
     for cid, source, subject, grain in keys:
@@ -1643,6 +1643,23 @@ def test_filled_humans_stay_within_client_source_counter_and_day(web, db, client
     for cid, source, subject, grain in keys:
         assert md.day_rows(db, cid, source, subject, end, end, grain)[end].data == blank, (source, subject, grain)
     assert numbers_summary._human_gaps(db, other, str(COUNTER)) == "1"
+
+
+def test_humans_written_by_another_run_meanwhile_are_kept(web, db, client, gw):
+    t = today()
+    end = t - timedelta(days=3)
+    run_client(db, client, gw, FakeYandex(), day=t)
+    visits_day(db, client, end, visits=10, visits_no_robots=None)
+    api = FakeYandex()
+    real = api.metrika_daily
+
+    def daily(*args, **kwargs):
+        visits_day(db, client, end, visits=11, visits_no_robots=3)
+        return real(*args, **kwargs)
+
+    api.metrika_daily = daily
+    assert not run_client(db, client, gw, api, day=t)["humans_late"]
+    assert days_rows(db, client)[end].data == {"visits": 11, "visits_no_robots": 3}
 
 
 @pytest.mark.parametrize("api", [Filtered(sampled=True),

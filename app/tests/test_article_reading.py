@@ -17,6 +17,7 @@ from test_metrika_collect import make_client
 from echo_api import article_contribution as ac
 from echo_api import article_reading as ar
 from echo_api import connections as conns
+from echo_api import counter_reading
 from echo_api import yandex_api as ya
 from echo_api.collect_budget import Budget
 from echo_api.database import session_factory
@@ -57,6 +58,10 @@ class FakeReading:
             raise self.reading_on
         return self.reading_on
 
+    def metrika_reading_settings(self, token, counter_id):
+        return {"counter": {"id": counter_id}, "on": self.reading_on is True, "schema": "json_ld",
+                "options": ["json_ld"]}
+
     def metrika_counter_settings(self, token, counter_id):
         self.calls.append(("settings",))
         err = self.errors.get("settings")
@@ -78,6 +83,12 @@ class FakeReading:
 
     def forget_tokens(self):
         return None
+
+
+@pytest.fixture(autouse=True)
+def article_page(monkeypatch):
+    """Страницы статей вне нашего блога размечены JSON-LD; в сеть тесты не ходят."""
+    monkeypatch.setattr(counter_reading, "_kinds", lambda *a: ("json_ld",))
 
 
 @pytest.fixture
@@ -265,9 +276,10 @@ def test_log_says_why_a_group_was_refused(db, gw, fr):
 
 
 def test_metrika_counter_settings_reads_zone_and_flag_without_inventing():
-    api, seen = api_with({"counter": {"id": 5, "time_zone_name": "Europe/Moscow", "publisher": {"enabled": False}}})
+    api, seen = api_with({"counter": {"id": 5, "time_zone_name": "Europe/Moscow",
+                                      "publisher_options": {"enabled": False}}})
     assert api.metrika_counter_settings("t", 5) == {"tz": "Europe/Moscow", "publisher": False}
-    assert "?" not in seen[-1][1]  # дополнительных полей не просим: имя поля на живом счетчике не проверено
+    assert seen[-1][1].endswith("?field=publisher_options")  # имя поля проверено живым ответом 02.01.2027
     api, _ = api_with({"counter": {"id": 5, "time_zone_name": "<script>"}})
     assert api.metrika_counter_settings("t", 5) == {"tz": None, "publisher": None}  # не известно, не «выключено»
     api, _ = api_with({"counter": {"id": 6}})

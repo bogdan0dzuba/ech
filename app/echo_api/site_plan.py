@@ -651,8 +651,8 @@ def _links_state(site):
 
 def links_block(site, articles):
     """Блок `links` плана: входящие внутренние ссылки страниц и состояние статей Echo AI (Issue #971, решение 1003). Только
-    по полному обходу, иначе status no_data с причиной, а не нули. Внутренний: клиенту в ответ не отдается (public()), его
-    читает админка для подбора страниц под ссылку на новую статью."""
+    по полному обходу, иначе status no_data с причиной, а не нули. Внутренний: клиенту в ответ не отдается (public()), по
+    нему считается пункт плана `article_no_inbound`."""
     reason = _links_state(site)
     if reason:
         return {"status": "no_data", "reason": reason, "pages": [], "articles": []}

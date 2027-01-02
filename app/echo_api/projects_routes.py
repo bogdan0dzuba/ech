@@ -322,26 +322,6 @@ def set_team_project(body: TeamProjectBody, admin: Admin = Depends(require_super
     return JSONResponse({"project_id": str(body.project_id) if body.project_id else None}, headers=NO_STORE)
 
 
-@router.get("/team/{project_id}")
-def get_team_project(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
-    shared = team_project.visible(db, acc.user, project_id)
-    if shared is None:
-        raise HTTPException(404, "project_not_found")
-    return JSONResponse(team_project.overview(db, *shared), headers=NO_STORE)
-
-
-@router.get("/team/{project_id}/articles/{article_id}")
-def get_team_article(project_id: UUID, article_id: UUID, acc: Account = Depends(account),
-                     db: Session = Depends(get_db)):
-    shared = team_project.visible(db, acc.user, project_id)
-    if shared is None:
-        raise HTTPException(404, "project_not_found")
-    article = team_project.article_detail(db, project_id, article_id)
-    if article is None:
-        raise HTTPException(404, "article_not_found")
-    return JSONResponse(article, headers=NO_STORE)
-
-
 class RenameBody(BaseModel):
     name: StrictStr = Field(max_length=400)
 

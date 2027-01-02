@@ -20,7 +20,7 @@ export interface SetupLead {
 }
 
 /** Причины, которые касаются только счетчика и только Вебмастера. Остальные, в том числе незнакомые, держат обе строки. */
-const COUNTER = ["choose_counter", "counter_in_other_project", "create_counter", "grant_counter_write", "foreign_counter", "counter_maybe", "counter_shared", "counter_failed", "counter_unknown", "counter_no_access", "counter_other_address"];
+const COUNTER = ["choose_counter", "counter_in_other_project", "create_counter", "grant_counter_write", "grant_counter_reading", "foreign_counter", "counter_maybe", "counter_shared", "counter_failed", "counter_unknown", "counter_no_access", "counter_other_address"];
 const WEBMASTER = ["grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster"];
 /** Ждем код на сайте: счетчик к этому времени уже выбран, а Вебмастер подтвердится, когда код появится. */
 const CODE = ["install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "close_repo_pr", "approve_repo_pr", "code_not_visible"];

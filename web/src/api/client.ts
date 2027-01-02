@@ -287,6 +287,7 @@ import {
   type AdminClientStall,
   type ClientAsks,
   type GoogleCheck,
+  type IndexGate,
   type ClientsView,
   type TestTag,
   type MailNotify,
@@ -1285,6 +1286,27 @@ export function normalizeGoogleCheck(raw: unknown): GoogleCheck {
   return {
     links: actions && security ? { actions, security } : null,
     last: at && (last.result === "clean" || last.result === "found") ? { at, result: last.result, note: str(last.note) } : null,
+  };
+}
+
+/** Без порогов и пределов форму не построить: такой ответ это сбой, а не «все по умолчанию». */
+export function normalizeIndexGate(raw: unknown): IndexGate {
+  const r = asObj(raw), custom = asObj(r.custom), defaults = asObj(r.defaults), limits = asObj(r.limits);
+  const need = (v: unknown): number => {
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new ApiRequestError("bad_response", 502);
+    return v;
+  };
+  const range = (v: unknown): [number, number] => (Array.isArray(v) ? [need(v[0]), need(v[1])] : [need(null), 0]);
+  if (typeof r.enabled !== "boolean") throw new ApiRequestError("bad_response", 502);
+  return {
+    enabled: r.enabled, min_share: need(r.min_share), min_pages: need(r.min_pages),
+    custom: { min_share: finiteOrNull(custom.min_share), min_pages: finiteOrNull(custom.min_pages) },
+    defaults: { min_share: need(defaults.min_share), min_pages: need(defaults.min_pages) },
+    limits: { min_share: range(limits.min_share), min_pages: range(limits.min_pages) },
+    min_age_days: need(r.min_age_days), fresh_days: need(r.fresh_days), reopen_margin: need(r.reopen_margin),
+    state: r.state === "open" || r.state === "closed" || r.state === "insufficient" ? r.state : null,
+    reason: strOrNull(r.reason), sample: finiteOrNull(r.sample), in_search: finiteOrNull(r.in_search), no_data: finiteOrNull(r.no_data), share: finiteOrNull(r.share),
+    evaluated_at: strOrNull(r.evaluated_at), closed_since: strOrNull(r.closed_since), publishing_paused: r.publishing_paused === true, pause_reason: str(r.pause_reason), silent: r.silent === true,
   };
 }
 
@@ -5032,6 +5054,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     startAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
     dropAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
     approveAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/approve`)),
+    addAiPanelQuestion: async (id, text, kind) =>
+      normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions`, { text, kind })),
     setAiPanelQuestion: async (id: string, key: string, text: string) =>
       normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`, { text })),
     removeAiPanelQuestion: async (id: string, key: string) =>
@@ -5288,6 +5312,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAiPlaces(...await Promise.all([read("sources"), read("gaps"), read("services").catch(() => null)]));
     },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
+    getIndexGate: async (id) => normalizeIndexGate(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/index-gate`)),
+    setIndexGate: async (id, input) => normalizeIndexGate(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/index-gate`, input)),
     getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),
     markGoogleCheck: async (id, result, note = "") => {
       const r = await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/google-check`, { result, note });

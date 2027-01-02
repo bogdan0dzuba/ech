@@ -1,4 +1,4 @@
-"""Выводы из замеров нейросетей в админке: разрыв с конкурентами, источники, сравнение периодов, порядок упоминания
+"""Выводы из замеров нейросетей в админке: разрыв с конкурентами и источники
 (Issue #972, пакет П3 направления OpenSEO #962, docs/AI-INSIGHTS.md). Раздел «clients», только чтение: замеров и
 платных запросов здесь нет, читаются уже записанные ответы (`echo_api.ai_insights`).
 
@@ -51,17 +51,3 @@ def _services(db: Session, client_id) -> dict:
 @router.get("/{client_id}/ai-insights/services")
 def services(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     return _run(db, client_id, _services)
-
-
-@router.get("/{client_id}/ai-insights/order")
-def order(client_id: str, mode: str = MODE, days: int | None = DAYS, admin: Admin = Depends(require_clients),
-          db: Session = Depends(get_db)):
-    return _run(db, client_id, ins.order_observation, mode=mode, days=days)
-
-
-@router.get("/{client_id}/ai-insights/compare")
-def compare(client_id: str, system: str = Query(..., pattern="^[a-z][a-z0-9_]{0,31}$"),
-            kind: str = Query("search", pattern="^(search|model)$"), mode: str = MODE,
-            days: int = Query(30, ge=1, le=ins.MAX_DAYS), admin: Admin = Depends(require_clients),
-            db: Session = Depends(get_db)):
-    return _run(db, client_id, ins.compare_periods, system=system, kind=kind, mode=mode, days=days)

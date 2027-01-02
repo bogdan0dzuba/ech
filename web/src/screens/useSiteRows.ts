@@ -5,8 +5,8 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { useTrackMoves, watchMoves } from "./lastMove";
 
-/** Под строкой сайта раскрыто одно: отчет, подключения, тариф; только в «Клиентах»: что отправить клиенту, где появиться для нейросетей, санкции Google, метка с архивом, пауза, передача сотруднику. */
-export type RowPanel = "report" | "links" | "plan" | "asks" | "places" | "google" | "marks" | "pause" | "handoff";
+/** Под строкой сайта раскрыто одно: отчет, подключения, тариф; только в «Клиентах»: что отправить клиенту, где появиться для нейросетей, санкции Google, страницы в поиске Яндекса, метка с архивом, пауза, передача сотруднику. */
+export type RowPanel = "report" | "links" | "plan" | "asks" | "places" | "google" | "index" | "marks" | "pause" | "handoff";
 export interface OpenPanel { id: string; what: RowPanel }
 
 /** Общее поведение строк сайтов («Мои сайты» и «Клиенты»): что раскрыто под строкой и переход в кабинет сайта. first: что раскрыто сразу. */

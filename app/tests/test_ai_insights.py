@@ -252,144 +252,8 @@ def test_a_host_missing_from_the_parsed_links_is_unknown_not_other(db):
 
 # --- порядок упоминания -------------------------------------------------------------------------------------------
 
-def test_order_counts_only_answers_with_both_the_client_and_a_competitor(db):
-    cid, panel = approved_panel(db)
-    texts = ["Ромашка первая, потом Лотос.", "Сначала Лотос, затем Ромашка.", "Только Ромашка.", GAP, NONE,
-             "Ромашка, Лотос, Гвоздика."] + [NONE] * 9
-    make_run(db, cid, texts, finished=TODAY)
-    out = ins.order_observation(db, cid, today=TODAY)
-    assert out["systems"] == [{"system": "alice", "kind": "search", "both": 3, "client_first": 2,
-                               "competitor_first": 1}]
-    assert "не позиция" in out["note"]
-
 
 # --- сравнение периодов -------------------------------------------------------------------------------------------
-
-def period(db, cid, mentioned_n, finished, planned, ok=15):
-    texts = [OWN if i < mentioned_n else NONE for i in range(ok)] + [None] * (15 - ok)
-    return make_run(db, cid, texts, planned=planned, finished=finished)
-
-
-def test_comparable_periods_give_the_change_in_percentage_points(db):
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))  # прежние 30 суток: 3 из 15
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))  # текущие: 6 из 15
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["common_cells"] == 15 and out["min_share"] == 0.75
-    assert out["current"]["mention_level"] == 40.0 and out["previous"]["mention_level"] == 20.0
-    assert out["delta"] == {"mention": 20.0, "link": 0.0} and out["delta_basis"] == "общие ячейки"
-    assert out["current"]["coverage"] == 1.0 and out["current"]["planned"] == 15 and out["demo"] is False
-
-
-def test_no_data_and_no_previous_have_no_change(db):
-    cid, panel = approved_panel(db)
-    assert ins.compare_periods(db, cid, "alice", "search", today=TODAY)["status"] == "no_data"
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))
-    out = ins.compare_periods(db, cid, "alice", "search", today=TODAY)
-    assert out["status"] == "no_previous" and out["delta"] is None and out["current"]["mention_level"] == 40.0
-    assert out["previous"]["mention_level"] is None and out["previous"]["coverage"] is None
-    only_old = ins.compare_periods(db, cid, "alice", "search", today=date(2027, 1, 20))
-    assert only_old["status"] == "no_data" and only_old["delta"] is None
-
-
-def test_a_run_without_its_own_conclusion_does_not_enter_the_comparison(db):
-    """Решения 141 и 142: замер, где полных ответов меньше 75%, вывода не дает; в сравнение он не входит."""
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1), ok=11)  # 11 из 15 = 73% < 75%
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "incomplete" and out["delta"] is None and out["previous"]["coverage"] == 0.73
-    assert out["previous"]["usable_runs"] == 0 and out["previous"]["skipped_runs"] == 1
-    assert out["previous"]["mention_level"] is None  # ячеек из замера без вывода нет
-    assert out["current"]["mention_level"] == 40.0  # уровень текущего окна показывается
-
-
-def test_a_weak_run_next_to_a_good_one_is_skipped_not_averaged_in(db):
-    """Два замера в окне: 15 из 15 и 8 из 15 (в сумме 77%): второй сам по себе малая выборка, в сравнение не входит."""
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
-    period(db, cid, 6, date(2026, 12, 2), date(2026, 12, 1))
-    period(db, cid, 15, date(2026, 12, 12), date(2026, 12, 11), ok=8)  # все 8 ответов с упоминанием, замер слабый
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["current"]["runs"] == 2
-    assert out["current"]["usable_runs"] == 1 and out["current"]["skipped_runs"] == 1
-    assert out["current"]["received"] == 23 and out["current"]["coverage"] == 0.77  # покрытие честное, по всем
-    assert out["current"]["mention_level"] == 40.0 and out["delta"]["mention"] == 20.0  # слабый замер не влияет
-
-
-def test_a_run_cut_by_the_limit_even_with_enough_answers_is_skipped(db):
-    cid, panel = approved_panel(db)
-    keys = general_keys(db, panel)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
-    run = period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1), ok=14)
-    db.execute(update(AiProbeAnswer).where(AiProbeAnswer.run_id == run.id, AiProbeAnswer.question_key == keys[14])
-               .values(status="limit", error="limit"))
-    db.commit()
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "incomplete" and out["current"]["skipped_runs"] == 1
-
-
-def test_levels_and_the_change_use_the_same_cells_and_both_are_shown(db):
-    """Прежнее окно: ответы на q1-q14 без упоминаний; текущее: q1-q15, упомянут только q15. Уровни по всем ячейкам
-    0 и 6,7, но изменение по общим ячейкам 0,0: администратор видит и то, и другое, с подписью основы."""
-    cid, panel = approved_panel(db)
-    make_run(db, cid, [NONE] * 14 + [None], planned=date(2026, 11, 1), finished=date(2026, 11, 10))
-    make_run(db, cid, [NONE] * 14 + [OWN], planned=date(2026, 12, 1), finished=date(2026, 12, 10))
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["common_cells"] == 14
-    assert out["previous"]["mention_level"] == 0.0 and out["current"]["mention_level"] == 6.7
-    assert out["previous"]["mention_level_common"] == 0.0 and out["current"]["mention_level_common"] == 0.0
-    assert out["delta"] == {"mention": 0.0, "link": 0.0} and out["delta_basis"] == "общие ячейки"
-
-
-def test_exactly_the_threshold_is_comparable(db):
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1), ok=12)  # 12 из 15 = 80%
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1), ok=12)
-    assert ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)["status"] == "comparable"
-
-
-def test_a_new_panel_version_is_a_scope_change(db):
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
-    svc.start_draft(db, cid, None)
-    svc.approve(db, cid, None)
-    db.commit()
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "scope_changed" and out["common_cells"] == 0 and out["delta"] is None
-    assert out["current"]["mention_level"] == 40.0 and out["previous"]["mention_level"] == 20.0
-
-
-def test_other_systems_modes_and_unfinished_runs_do_not_mix_into_the_comparison(db):
-    cid, panel = approved_panel(db)
-    period(db, cid, 3, date(2026, 11, 10), date(2026, 11, 1))
-    period(db, cid, 6, date(2026, 12, 10), date(2026, 12, 1))
-    make_run(db, cid, full(OWN), system="gpt", planned=date(2026, 12, 1), finished=date(2026, 12, 10))
-    make_run(db, cid, full(OWN), mode="fake", planned=date(2026, 12, 2), finished=date(2026, 12, 10))
-    make_run(db, cid, full(OWN), planned=date(2026, 12, 3), finished=date(2026, 12, 11), status="limit")
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["current"]["runs"] == 1 and out["current"]["mention_level"] == 40.0
-    demo = ins.compare_periods(db, cid, "alice", "search", mode="fake", days=30, today=TODAY)
-    assert demo["demo"] is True and demo["status"] == "no_previous" and demo["current"]["runs"] == 1
-
-
-def test_cells_weigh_equally_when_a_window_has_two_runs(db):
-    cid, panel = approved_panel(db)
-    period(db, cid, 15, date(2026, 11, 5), date(2026, 11, 1))  # прежние: все 15 из 15
-    period(db, cid, 15, date(2026, 12, 2), date(2026, 12, 1))
-    period(db, cid, 0, date(2026, 12, 12), date(2026, 12, 11))  # текущие: два замера, по ячейке 1 из 2
-    out = ins.compare_periods(db, cid, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["current"]["runs"] == 2 and out["current"]["received"] == 30
-    assert out["current"]["mention_level"] == 50.0 and out["delta"]["mention"] == -50.0
-
-
-def test_compare_arguments_are_checked(db):
-    cid, panel = approved_panel(db)
-    for bad in ({"system": "Алиса"}, {"kind": "x"}, {"days": 0}, {"days": None}, {"mode": "z"}):
-        args = {"system": "alice", "kind": "search", **bad}
-        with pytest.raises(ins.InsightError):
-            ins.compare_periods(db, cid, args.pop("system"), args.pop("kind"), **args)
 
 
 # --- возможные повторы вопросов -----------------------------------------------------------------------------------
@@ -419,7 +283,6 @@ def test_template_panel_has_no_near_duplicates_and_admin_view_shows_the_warning(
     view = svc.admin_view(db, cid)["draft"]
     assert {"code": "near_duplicate", "keys": [keys[1], keys[2]], "similarity": 1.0} in view["warnings"]
     assert view["problems"] == []  # возможный повтор утверждению не мешает
-    assert "warnings" not in svc.client_view(db, cid)["panel"]  # клиенту замечание админа не показывается
 
 
 # --- маршруты админки ---------------------------------------------------------------------------------------------
@@ -445,14 +308,9 @@ def test_routes_are_for_the_clients_section_only_and_read_data(web, db, gw, monk
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     assert [i["question_key"] for i in r.json()["items"]] == [keys[0]]
     assert boss.get(url + "/sources").json()["domains"][0]["examples"] == [{"url": "https://lotos.ru/a", "answers": 1}]
-    assert boss.get(url + "/order").json()["systems"] == []
-    cmp_ = boss.get(url + "/compare", params={"system": "alice"}).json()
-    assert cmp_["status"] == "no_previous" and cmp_["delta"] is None
     assert boss.get(url + "/gaps", params={"mode": "fake"}).json()["items"] == []
     assert boss.get(url + "/gaps", params={"mode": "x"}).status_code == 422
     assert boss.get(url + "/gaps", params={"days": 0}).status_code == 422
-    assert boss.get(url + "/compare").status_code == 422  # система обязательна
-    assert boss.get(url + "/compare", params={"system": "Алиса"}).status_code == 422
     assert boss.get("/api/admin/clients/not-an-id/ai-insights/gaps").status_code == 404
     ghost = "/api/admin/clients/00000000-0000-0000-0000-000000000000/ai-insights/gaps"
     assert boss.get(ghost).status_code == 404
@@ -465,7 +323,7 @@ def test_routes_are_guarded_by_the_admin_section(web, db):
     assert not [p for p in guarded(app) if "/ai-insights/" in p]  # каждый маршрут проверяет админа и раздел
     found = sorted(path for path, _, _ in api_routes(app) if "/ai-insights/" in path)
     prefix = "/api/admin/clients/{client_id}/ai-insights/"
-    assert found == [prefix + n for n in ("compare", "gaps", "order", "services", "sources")]
+    assert found == [prefix + n for n in ("gaps", "services", "sources")]
 
 
 def test_a_failed_run_does_not_hide_the_previous_measurement(db):
@@ -492,7 +350,7 @@ def test_a_run_stopped_by_the_limit_before_any_answer_does_not_hide_the_previous
     cid, panel = approved_panel(db)
     make_run(db, cid, full(GAP), planned=date(2026, 12, 1), finished=date(2026, 12, 10))
     make_run(db, cid, [], planned=date(2026, 12, 16), finished=TODAY, status="limit")
-    for fn in (ins.gaps, ins.sources, ins.order_observation):
+    for fn in (ins.gaps, ins.sources):
         out = fn(db, cid, today=TODAY)
         assert [r["measured_on"] for r in out["runs"]] == ["2026-12-10"], fn.__name__
     assert len(ins.gaps(db, cid, today=TODAY)["items"]) == 1
@@ -525,7 +383,7 @@ def second_client(db):
 
 
 def test_other_clients_runs_never_enter_the_outputs(db):
-    """Приемка «сломай» С3: граница клиента в каждой выборке (в сравнении периодов это единственная граница)."""
+    """Приемка «сломай» С3: граница клиента в каждой выборке."""
     mine, _ = approved_panel(db)
     theirs = second_client(db)
     other_keys = general_keys(db, svc.approved(db, theirs))
@@ -537,16 +395,9 @@ def test_other_clients_runs_never_enter_the_outputs(db):
         st.finish_run(db, run, "done")
         db.execute(update(AiProbeRun).where(AiProbeRun.id == run.id).values(finished_at=moment(day)))
     db.commit()
-    assert ins.compare_periods(db, mine, "alice", "search", days=30, today=TODAY)["status"] == "no_data"
     assert ins.gaps(db, mine, today=TODAY)["items"] == [] and ins.gaps(db, mine, today=TODAY)["runs"] == []
     assert ins.sources(db, mine, today=TODAY)["domains"] == []
-    assert ins.order_observation(db, mine, today=TODAY)["systems"] == []
     assert len(ins.gaps(db, theirs, today=TODAY)["items"]) == 15  # у второго клиента данные на месте
-    # свои замеры не смешиваются с чужими и в сравнении
-    period(db, mine, 3, date(2026, 11, 10), date(2026, 11, 1))
-    period(db, mine, 6, date(2026, 12, 10), date(2026, 12, 1))
-    out = ins.compare_periods(db, mine, "alice", "search", days=30, today=TODAY)
-    assert out["status"] == "comparable" and out["current"]["runs"] == 1 and out["previous"]["runs"] == 1
 
 
 def test_an_admin_without_the_clients_section_gets_403_on_every_insight_route(web, db, gw, monkeypatch):
@@ -556,7 +407,7 @@ def test_an_admin_without_the_clients_section_gets_403_on_every_insight_route(we
     audit_only = staff_user(gw, db, "5005", "kira", sections=("audit",))
     allowed = staff_user(gw, db, "6006", "lena", sections=("clients",))
     base = "/api/admin/clients/%s/ai-insights/" % cid
-    for tail in ("gaps", "sources", "order", "compare?system=alice"):
+    for tail in ("gaps", "sources"):
         r = audit_only.get(base + tail)
         assert (r.status_code, r.json()) == (403, {"error": "section_closed"}), tail
         assert allowed.get(base + tail).status_code == 200, tail

@@ -60,6 +60,8 @@ describe("возврат после повторного входа (решен�
     expect(go(week, "?project=p2%26next%3Dhttps://evil.example")).toBe(week);
     expect(go(week, "")).toBe(week);
     expect(go("/analytics", "?project=p2")).toBe("/analytics"); // остальные экраны сайт из адреса не читают
+    rememberReturn("/analytics", sessionStorage, NOW, { search: "?project=p2", project: "p1" });
+    expect(sessionStorage.getItem("echo.returnTo")).not.toContain("p2"); // и в хранилище его не кладут
     sessionStorage.setItem("echo.returnTo", JSON.stringify({ path: week, at: NOW, drafts: {}, site: "p2&x=evil" }));
     expect(takeReturn(sessionStorage, NOW, "p1")).toBe(week);
   });

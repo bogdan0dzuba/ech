@@ -39,7 +39,7 @@ const YANDEX_SCOPE: Record<string, string> = {
   "login:info": "имя и логин",
   "login:email": "почта",
   "metrika:read": "чтение Метрики",
-  "metrika:write": "создание счетчика Метрики",
+  "metrika:write": "создание счетчика Метрики и учет чтения статей в нем",
   "webmaster:hostinfo": "чтение Вебмастера",
   "webmaster:verify": "статистика Вебмастера и подтверждение прав",
 };

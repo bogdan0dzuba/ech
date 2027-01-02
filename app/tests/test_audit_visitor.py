@@ -103,6 +103,18 @@ def test_cut_crawl_says_that_not_every_page_was_read(whole, read_all, part):
     assert ("прочитали не все страницы сайта" in said["text"]) == part
 
 
+def test_cut_crawl_without_dated_articles_is_not_called_few():
+    channel = {"status": "ok", "channel": "shop", "d30": 3, "whole": True, "last": "2026-12-22", "views": None}
+    activity = {"articles": None, "telegram": channel, "vk": {"status": "none"}}
+    assert audit_publications.brief(activity, False)["title"] == "Мы нашли немного ваших публикаций"
+    said = audit_publications.brief({**activity, "site_cut": True}, False)
+    assert said["title"] == "Мы увидели не все ваши публикации" and "могли остаться среди непрочитанных" in said["text"]
+    for status in ("none", "no_data"):  # каналов тоже не увидели
+        silent = {"articles": None, "telegram": {"status": status}, "vk": {"status": "none"}}
+        assert "среди непрочитанных" not in audit_publications.brief(silent, False)["text"]
+        assert "могли остаться среди непрочитанных" in audit_publications.brief({**silent, "site_cut": True}, False)["text"]
+
+
 def test_closed_site_keeps_the_plain_report(words):
     data = {"checks": [{"id": "robots", "group": "site", "title": "Robots", "status": "no_data", "summary": "Нет данных", "detail": "", "fix": None}],
             "totals": {"checks": 1, "ok": 0, "problems": 0, "no_data": 1, "hidden": 0}}

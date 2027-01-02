@@ -31,6 +31,10 @@ describe("Страницы, которые подняли в поиске (Issue
     show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "same", reason: "with_others" })] }));
     expect((await block()).textContent).toContain("места изменились, но со ссылками мы это не связываем, причины ниже.");
     expect(document.body.textContent).not.toContain("не изменилось");
+    expect(document.body.textContent).not.toContain("часть страниц опустилась");
+    document.body.innerHTML = "";
+    show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "same", reason: "with_others" }), row({ url: "https://a.ru/x/", result: "worse" })] }));
+    expect((await block()).textContent).toContain("часть страниц опустилась, у других места изменились, но со ссылками");
     document.body.innerHTML = "";
     show(demoPageLift({ raised: 0, waiting: 0, items: [row({ result: "unknown", reason: "no_numbers" })] }));
     expect((await block()).textContent).toMatch(/сравнить места не вышло, причины ниже\..*поиск не прислал чисел/);

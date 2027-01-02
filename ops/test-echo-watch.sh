@@ -338,7 +338,8 @@ rm "$T/channel.env"
 
 echo "== живые проверки после выката (Issue 2048): итог пишет echo-ctl live-checks"
 put=$(sed -n '/^  live-checks)$/,/exit 0 ;;$/p' "$here/echo-ctl" | sed -e 1d -e 's/exit 0 ;;$//' -e 's/-o root -g root//')
-live() { ( LIVE_CHECKS=$T/state/live-checks; log() { :; }; die() { exit 1; }; set -- live-checks "$@"; eval "$put" ); }
+eval "$(sed -n '/^current_release() {/,/^}/p' "$here/echo-ctl")"
+live() { ( LIVE_CHECKS=$T/state/live-checks; ROOT=$T/opt; log() { :; }; die() { exit 1; }; set -- live-checks "$@"; eval "$put" ); }
 reset; run; chk '[[ $(count) == 0 ]]' "выкатов не было: молчит"
 live red 777; run; chk '[[ $(count) == 1 ]] && last | grep -q "проверки после выката не прошли: https://github.com/bogdan0dzuba/ech/actions/runs/777"' "красные проверки: сообщение сразу и со ссылкой"
 run; chk '[[ $(count) == 1 ]]' "повтор не раньше чем через сутки"
@@ -346,6 +347,12 @@ live ok 778; run; age live 2000; run; chk '[[ $(count) == 2 ]] && last | grep -q
 live red 779; run; chk '[[ $(count) == 3 ]] && last | grep -q "runs/779"' "новый красный после зеленого: сообщение"
 live ok 780; run; live red 781; run; chk '[[ $(count) == 4 ]] && last | grep -q "runs/781"' "красный через один выкат, «прошло» еще не сказано: новая беда"
 live red 782; run; chk '[[ $(count) == 4 ]]' "красный подряд: та же беда, без повтора"
+N1=$(printf '1%.0s' {1..40}); N2=$(printf '2%.0s' {1..40})
+mkdir -p "$T/opt"; ln -sfn "$T/opt/releases/$N2" "$T/opt/current"
+live ok 783 "$N1"; chk '[[ $(cat "$T/state/live-checks") == "red 782" ]]' "поздний итог прежнего релиза не записан, хотя номер запуска больше"
+live ok 700 "$N2"; chk '[[ $(cat "$T/state/live-checks") == "ok 700" ]]' "итог текущего релиза записан, хотя номер запуска меньше"
+live red 700 "$N2"; chk '[[ $(cat "$T/state/live-checks") == "red 700" ]]' "перезапуск того же задания итог меняет"
+for a in "red 1 ${N2:0:12}" "red 1 $N2 x"; do chk '! live $a' "итог «$a» не принят"; done
 live ok 783; run; age live 2000; run; chk '[[ $(count) == 5 ]]' "и одно «прошло»"
 for a in "red 1;id" "maybe 1" "red" "red 1 2"; do chk '! live $a' "итог «$a» не принят"; done
 echo 'red $(id)' > "$T/state/live-checks"; run; chk '[[ $(count) == 5 ]]' "испорченная запись не уходит в чат"

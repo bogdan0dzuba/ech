@@ -13,6 +13,7 @@ export const LOAD = {
   sites: () => import("./screens/MySites"),
   analytics: () => import("./screens/Analytics"),
   month: () => import("./screens/MonthlyReport"),
+  week: () => import("./screens/WeeklyReport"),
   ai: () => import("./screens/AiVisibility"),
   articles: () => import("./screens/Articles"),
   article: () => import("./screens/ArticleView"),
@@ -34,8 +35,9 @@ export const LOAD = {
 export function screenOf(pathname: string): keyof typeof LOAD | null {
   const [first = "", second] = pathname.split("/").filter(Boolean);
   if (first === "analytics" && second === "months") return "month";
+  if (first === "analytics" && second === "weeks") return "week";
   if (first === "articles" && second) return "article";
-  return Object.hasOwn(LOAD, first) && first !== "month" && first !== "article" ? (first as keyof typeof LOAD) : null;
+  return Object.hasOwn(LOAD, first) && first !== "month" && first !== "week" && first !== "article" ? (first as keyof typeof LOAD) : null;
 }
 
 let ahead = 0;

@@ -2495,6 +2495,54 @@ export const scenarios = {
     await go("/analytics/months/2027-05");
     await page.getByText("Такого отчета нет").waitFor();
   },
+  async weeklyReport({ page, check, go, noOverflow, noYo, shot, start }) {
+    // наполненный проект: список недель и страница недели
+    await start("connected", "/analytics");
+    const list = page.getByRole("region", { name: "Отчеты по неделям" });
+    const link = list.getByRole("link", { name: "8-14 февраля 2027" });
+    await link.waitFor();
+    check(await list.getByText("неделя пропущена").isVisible(), "пропущенная неделя названа");
+    await list.scrollIntoViewIfNeeded();
+    await shot("1-list", false);
+    await link.click();
+    await page.getByRole("heading", { level: 1, name: "Отчет за неделю 8-14 февраля 2027" }).waitFor();
+    await page.getByRole("region", { name: "Откуда пришли люди" }).waitFor();
+    check(await page.getByText(/по данным на/).first().isVisible(), "сказано, на какой день числа");
+    check(await page.locator('[data-source="goals"][data-metric="leads"]').first().isVisible(), "заявки недели видны");
+    check(await page.getByRole("region", { name: "Что заметили" }).getByText("Почти в первой десятке").isVisible(), "наблюдения видны");
+    check(await page.getByText("в среднем за месяц, без контрольного сравнения").isVisible(), "сравнение с началом без контроля");
+    check((await page.getByRole("region", { name: "Для команды" }).count()) === 0, "клиент служебного не видит");
+    const orig = page.viewportSize();
+    for (const w of [320, 390, 768, 1280]) {
+      await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
+      await afterResize(page);
+      await noOverflow(`отчет за неделю, ${w} px`);
+      const cut = await page.locator(".mr-table").evaluate((t) => t.scrollWidth > t.closest(".table-wrap").clientWidth + 1);
+      check(!cut, `${w} px: таблица источников видна целиком`);
+      await shot(`2-week-${w}`);
+    }
+    if (orig) await page.setViewportSize(orig);
+    await noYo("отчет за неделю");
+    await page.getByRole("link", { name: "Все отчеты" }).click();
+    await link.waitFor();
+    await go("/analytics/weeks/2027-02-09");
+    await page.getByText("Такого отчета нет").waitFor();
+    // новый проект: отчетов нет, сказано, когда ждать
+    await start("fresh", "/analytics");
+    await page.getByText(/Отчетов по неделям пока нет. Первый отчет появится после первой полной недели/).waitFor();
+    await noOverflow("новый проект");
+    await noYo("новый проект");
+    await shot("3-new");
+    // сбой источника: «это не ноль», а не нули
+    await start("failing", "/analytics/weeks/2027-02-08");
+    const yandex = page.getByRole("region", { name: "Весь сайт: Яндекс" });
+    await yandex.waitFor();
+    check(await yandex.getByText(/Это не ноль/).first().isVisible(), "сбой источника не выдан за ноль");
+    check((await yandex.locator("[data-metric]").count()) === 0, "чисел при сбое нет");
+    await noOverflow("сбой источника");
+    await noYo("сбой источника");
+    await shot("4-failing");
+  },
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");
     await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();

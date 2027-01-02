@@ -155,6 +155,7 @@ export function yandexScopeNotes(y: MetricPeriods, fmtDate: (iso: string) => str
       out.push({ source, text: `не вошло статей: ${nc}${of}. У каждой из них есть хотя бы один окончательный день периода, за который Яндекс не прислал ее строк (вне охвата чтения): сумма ниже без их дней вне охвата. Для этих дней это не ноль, а отсутствие данных.`, connect: false });
     }
     if (sc?.data_from) out.push({ source, text: `данные по статьям с ${fmtDate(sc.data_from)}: со дня выхода первой статьи, раньше дни не наши.`, connect: false });
+    if (sc?.data_to) out.push({ source, text: `числа по статьям по ${fmtDate(sc.data_to)}: данные последних дней Яндекс еще уточняет.`, connect: false });
     return out;
   }
   if (sc?.text) return [{ source, text: sc.text, connect: false }];

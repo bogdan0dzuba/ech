@@ -93,7 +93,7 @@ export function ClientIndexGate({ id, onPaused, onClose }: { id: string; onPause
   return (
     <div className="stack">
       <Outcome g={g} />
-      {g.silent && <p className="small"><b>Ночного расчета и сообщений по этому проекту нет</b>: он тестовый, в архиве, скрыт или еще не выдан клиенту.</p>}
+      {g.silent && <p className="small"><b>Ночного расчета и сообщений по этому проекту нет</b>: он тестовый, в архиве, скрыт, еще не выдан клиенту или обслуживание остановлено.</p>}
       {g.closed_since !== null && (g.publishing_paused
         ? <p className="small">Выпуск уже на паузе.</p>
         : <div className="stack">

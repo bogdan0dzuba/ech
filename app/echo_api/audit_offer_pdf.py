@@ -80,7 +80,7 @@ def render(host: str, checked_at: str | None, activity: dict | None, counts: dic
     base._fonts()
     a, tg = (activity or {}).get("articles"), (activity or {}).get("telegram") or {"status": "unread"}
     vk = (activity or {}).get("vk") or {"status": "unread"}
-    head, text = _verdict(a, tg, vk)
+    head, text = _verdict(a, tg, vk, cut=(activity or {}).get("site_cut") is True)
     source = "Источник: открытые страницы сайта и каналов, %s. Статьи считаем по дате публикации на странице. Закрытые разделы и статистику мы не видим." % base._day(checked_at)
     sections = [
         ("Главный вывод", [

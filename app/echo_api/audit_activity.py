@@ -171,13 +171,17 @@ def _address(page: dict) -> tuple:
     return (url,)
 
 
+def _walked_whole(crawl: dict) -> bool:
+    return (crawl.get("status") == "ok" and crawl.get("stop") is None
+            and not any(crawl.get(k) for k in ("skipped_by_robots", "links_lost", "sitemap_lost")))
+
+
 def articles(crawl: dict, today: date) -> dict | None:
     """Число статей по датам на прочитанных страницах. None: ни на одной странице нет даты публикации. whole: прочитан
     весь сайт и в блоге нет страниц без даты; иначе число это «не меньше». read_all:
     свежих статей с датой среди непрочитанного нет, могли остаться только страницы без даты."""
     pages = crawl.get("pages") or []
-    dated, whole = {}, crawl.get("status") == "ok" and crawl.get("stop") is None
-    whole = whole and not crawl.get("skipped_by_robots") and not crawl.get("links_lost") and not crawl.get("sitemap_lost")
+    dated, whole = {}, _walked_whole(crawl)
     read_all = whole or _nothing_fresh_left(crawl, today)
     for p in pages:
         code = p.get("status") or 999
@@ -304,7 +308,10 @@ def collect(crawl: dict, fetch=default_fetch, today: date | None = None, read_vk
         home = {}  # ошибка или заглушка защиты: ссылок на настоящей главной мы не видели
     names, communities = home.get("telegram"), home.get("vk")
     seen, whole = home.get("platforms") or [], home.get("links_whole")
-    return {"articles": articles(crawl, day),
+    found = articles(crawl, day)
+    # статей с датой не нашли, но прочитали не весь сайт: они могли остаться среди непрочитанных страниц
+    cut = found is None and crawl.get("status") == "ok" and not (_walked_whole(crawl) or _nothing_fresh_left(crawl, day))
+    return {"articles": found, **({"site_cut": True} if cut else {}),
             # True: ссылка на главной есть, False: нет, None: главную прочитали не всю
             "platforms": {name: name in seen or (False if whole else None) for name, _host, _path in _PLATFORMS},
             "telegram": {"status": "unread"} if names is None

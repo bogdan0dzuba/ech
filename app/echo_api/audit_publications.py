@@ -50,7 +50,10 @@ def _vk_now(vk: dict, link: bool | None) -> str:
     return "vk.com/%s, записей от имени сообщества: " % vk["name"] + said[0].lower() + said[1:] + (", последняя %s" % _short(vk["last"]) if vk["last"] else "") + people
 
 
-def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьте тому, кто прислал отчет, посмотрим вместе.") -> tuple[str, str]:
+def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьте тому, кто прислал отчет, посмотрим вместе.",
+             cut: bool = False) -> tuple[str, str]:
+    """cut: статей с датой не нашли, а сайт прочитали не весь (audit_activity.collect, site_cut)."""
+    unread = "Прочитали не все страницы сайта, статьи могли остаться среди непрочитанных. " if cut else ""
     silent = _silent(tg, vk)
     if silent:
         alive = [name for name, x in (("статьи на сайте", a), ("Telegram", tg), ("ВКонтакте", vk))
@@ -63,10 +66,10 @@ def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьт�
     lost = _lost(tg, vk)
     if not known and lost:
         return ("Публикации посчитать не удалось", "Статей с датой на сайте мы не нашли, а %s проверить не удалось. Поэтому не "
-                "говорим, что публикаций нет или мало. %s" % (lost, contact))
+                "говорим, что публикаций нет или мало. %s%s" % (lost, unread, contact))
     if not known:
         return ("Ваших публикаций мы не увидели", "Ни дат статей на сайте, ни открытых постов найти не удалось. Возможно, вы "
-                "пишете там, куда мы не заглянули. %s" % contact)
+                "пишете там, куда мы не заглянули. %s%s" % (unread, contact))
     channels = [(name, x) for name, x in (("в Telegram", tg), ("во ВКонтакте (vk.com/%s)" % vk.get("name"), vk))
                 if x.get("status") == "ok" and x["d30"]]
     # обход оборван (100 страниц, время): свежие статьи могли остаться непрочитанными. Блог без дат: статей не видим.
@@ -80,11 +83,12 @@ def _verdict(a: dict | None, tg: dict, vk: dict, contact: str = "Ответьт�
                     ", ".join("%s: %s" % (name, n[0].lower() + n[1:]) for name, n in found), PER_MONTH))
     if sum(known) < 8:
         # обход сайта оборван, и свежие статьи могли остаться непрочитанными (read_all: не могли)
-        part = a is not None and not (a["whole"] or a.get("read_all"))
+        part = cut if a is None else not (a["whole"] or a.get("read_all"))
         return ("Мы увидели не все ваши публикации" if lost or part else "Мы нашли немного ваших публикаций",
                 "%s%sПосты %s мы не считали. Поиск и нейросети отвечают покупателям по тем материалам, которые "
                 "смогли найти. Чем меньше ваших ответов на вопросы покупателей, тем меньше у них поводов назвать вас." % (
-                    "Мы прочитали не все страницы сайта, свежих статей может быть больше. " if part else "",
+                    "" if not part else "Мы прочитали не все страницы сайта, свежих статей может быть больше. " if a else
+                    "Мы прочитали не все страницы сайта. Статей с датой не увидели, но они могли остаться среди непрочитанных. ",
                     "%s проверить не удалось, публикаций может быть больше. " % lost if lost else "",
                     "в Дзене и Threads" if vk.get("status") == "ok" or "ВКонтакте" in lost else "во ВКонтакте, Дзене и Threads"))
     return ("Вы рассказываете о себе, это можно усилить", "Публикации у вас выходят. Следующий шаг: чтобы каждая отвечала на вопрос, который "
@@ -122,7 +126,7 @@ def brief(activity, unlocked: bool) -> dict | None:
     """Блок отчета посетителя: вывод виден всем, таблица площадок после контакта. None: публикации не считали."""
     if not isinstance(activity, dict):
         return None
-    title, text = _verdict(*_parts(activity), contact="Посмотрим вместе, когда свяжемся с вами." if unlocked else "Оставьте контакт, посмотрим вместе.")
+    title, text = _verdict(*_parts(activity), cut=activity.get("site_cut") is True, contact="Посмотрим вместе, когда свяжемся с вами." if unlocked else "Оставьте контакт, посмотрим вместе.")
     return {"title": title, "text": text,
             "places": [{"name": a, "now": b, "add": c} for a, b, c in places(activity)] if unlocked else None,
             "note": TARIFF if unlocked else None}

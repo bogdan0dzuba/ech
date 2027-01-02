@@ -60,12 +60,11 @@ VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\
 HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
-# развернутый пост Telegram, который забирает Дзен (docs/SOCIAL-POSTS.md, раздел 7): длина и доля пятисловий,
+# длинный пост Telegram, новых не пишем (docs/SOCIAL-POSTS.md, раздел 7): длина и доля пятисловий,
 # дословно стоящих в статье
 LONG_POST = (1800, 2900)
 LONG_COPY = 0.3
 LINKS_HOME_MARK = "# links=home"  # как app/echo_api/generation_input.LINKS_HOME_MARK (тест test_check_articles сверяет)
-LONG_MARK = "# post_long=tg"  # как app/echo_api/generation_input.LONG_MARK (тест test_social_posts сверяет)
 # граница предложений в заголовке: дальше с большой буквы, и перед ней не сокращение («г. Москва») и не номер пункта
 _SENTENCE_END = re.compile(r"[.!?…][»\"]?\s+(?=[«\"(]*[A-ZА-Я])")
 _NOT_END = re.compile(r"(?:^\d+|(?:^|[\s(«\"])(?:[А-ЯA-Zа-яa-z]|им|ул|рис|табл|стр|гл|ст|обл|тыс|млн|млрд|руб|кв|см|др|пр))\.$")
@@ -212,7 +211,6 @@ class Client:
     forbidden_manual: list = field(default_factory=list)  # строки раздела, которые сверяет человек
     extra_briefs: list = field(default_factory=list)  # brief*.md, кроме brief-public.md
     prices_files: list = field(default_factory=list)
-    long_telegram: bool = False  # посты Telegram забирает Дзен: сервер просит развернутые (LONG_MARK)
     links_home: bool = False  # на сайте идет проверка ссылок: новые ссылки только на главную (LINKS_HOME_MARK)
 
     # бриф один на все статьи клиента: разбирается один раз, а не для каждой статьи (Issue #650)
@@ -1198,7 +1196,6 @@ def load_client(cdir: Path, errors: list, repo: Path | None = None) -> Client:
     sp = cdir / "site-pages.tsv"
     if sp.exists():
         for line in sp.read_text(encoding="utf-8").splitlines():
-            c.long_telegram = c.long_telegram or line == LONG_MARK
             c.links_home = c.links_home or line == LINKS_HOME_MARK
             if line.strip() and not line.startswith("#"):
                 parts = (line.split("\t") + ["", ""])[:3]
@@ -2053,8 +2050,7 @@ def check_variant(doc: Doc, c: Client, cfg: dict, near: Near, out: list):
             err("long-title", "первая строка станет заголовком в Дзене: одно предложение, не повторяющее заголовок статьи")
         if not hidden:
             err("variant-url", "в развернутом посте ссылка прячется в слова: [слова]({{article_url}})")
-        if not c.long_telegram:
-            out.append(Finding("review", doc.rel, "variant-long", "развернутый пост нужен только клиенту с каналом в Дзене: обычному посту хватает 1000 знаков"))
+        out.append(Finding("review", doc.rel, "variant-long", "длинный пост с картинкой Дзен не взял: писать до 1000 знаков (SOCIAL-POSTS, раздел 7)"))
         size = cfg["shingles"]["size"]
         mine = shingles(plain, size)
         copied = len(mine & shingles(body_without_sources(art.body), size)) / max(len(mine), 1)

@@ -48,7 +48,12 @@ describe("Улучшили сами", () => {
     expect(text).toContain("Сравнение чисел сейчас приостановлено.");
     expect(text).toContain("сравнение приостановлено: 1.");
     expect(text).not.toMatch(/посчитаем|ждем чисел/);
-    for (const wordpress of [true, false]) expect(improveText(page({ status: "returning", result: "worse", wordpress }), false)).toContain("пока не вернули");
+    for (const wordpress of [true, false]) {
+      expect(improveText(page({ status: "returning", result: "worse", wordpress }), false)).toContain("пока не вернули");
+      const sent = improveText(page({ status: "applying", result: null, wordpress }), false);
+      expect(sent).toContain("пока не проверяем");
+      expect(sent).not.toContain("ждем");
+    }
   });
 
   it("прежний ответ сервера без этого поля: улучшение идет", () => {
@@ -93,6 +98,7 @@ describe("Улучшили сами", () => {
     [{ result: null, reason: "not_returned" }, "Вернуть прежний заголовок само не вышло"],
     [{ status: "stopped", result: null, reason: "unknown" }, "два дня не дал проверить"],
     [{ status: "stopped", result: null, reason: "rolled_back", returned: true }, "вернули вручную"],
+    [{ status: "stopped", result: null, reason: "no_right" }, "сняли отметку"],
     [{ result: "better" }, "Нажимают чаще"],
   ] as [Partial<ImprovedPage>, string][])("запись WordPress: без репозитория и описания: %j", (over, said) => {
     const text = improveText(page({ wordpress: true, ...over }));

@@ -5857,6 +5857,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       return { ...demoGuard };
     },
+    async holdPublisherGuard({ window_from }) {
+      needFresh();
+      await delay(150);
+      if (Date.parse(window_from) > Date.now()) throw new ApiRequestError("bad_request", 400, { detail: "bad_window" });
+      const from = demoGuard.held && demoGuard.window_from && demoGuard.window_from < window_from ? demoGuard.window_from : window_from;
+      demoGuard = { ...demoGuard, held: true, hold_since: new Date().toISOString(), hold_reason: "manual", window_from: from, missing_imports: ["release", "ext"], restore_check: 3 };
+      return { ...demoGuard };
+    },
     async releasePublisherGuard({ note, confirmed, without_ext }) {
       needFresh();
       await delay(150);

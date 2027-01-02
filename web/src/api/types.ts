@@ -5551,6 +5551,8 @@ export interface Api {
   getEngineState(): Promise<EngineState>;
   /** GET /api/admin/publisher/guard: действует ли запрет отправки, только super_admin. */
   getPublisherGuard(): Promise<PublisherGuard>;
+  /** POST .../guard/hold: включить запрет, даже если он уже действует. window_from: время копии. 400 bad_window: оно в будущем. */
+  holdPublisherGuard(input: { window_from: string }): Promise<PublisherGuard>;
   /** POST .../guard/release: снять запрет. 400: `detail` это код отказа; 409 not_held: уже снят. */
   releasePublisherGuard(input: { note: string; confirmed: boolean; without_ext: boolean }): Promise<PublisherGuard>;
   /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */

@@ -504,6 +504,10 @@ def test_admin_routes(db, web, gw, monkeypatch):
     r = web.post("/api/admin/publisher/guard/release", json={"note": "проверено по BACKUP.md", "confirmed": True},
                  headers=h)
     assert r.status_code == 409
+    for bad in ("2126-12-01T00:00:00+00:00", "2026-12-01T00:00:00"):  # в будущем и без пояса: код отказа читает экран
+        r = web.post("/api/admin/publisher/guard/hold", json={"window_from": bad}, headers=h)
+        assert r.status_code == 400 and r.json()["code"] == "bad_window"
+    assert web.get("/api/admin/publisher/guard", headers=h).json()["held"] is False, "отказ запрета не включает"
     r = web.post("/api/admin/publisher/guard/hold", json={"window_from": "2026-12-01T00:00:00+00:00"}, headers=h)
     assert r.status_code == 200 and r.json()["held"] is True and r.json()["hold_reason"] == "manual"
     assert r.json()["missing_imports"] == ["release", "ext"] and r.json()["imports"] == {"release": None, "ext": None}

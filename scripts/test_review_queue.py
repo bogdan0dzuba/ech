@@ -14,6 +14,7 @@ import review_gate as gate
 import review_queue as Q
 
 REPO = "example/project"
+CONTENT, CONTENT_CHECK = "bogdan0dzuba/ech-content", "Карточки и допуск статей"
 HEAD, OLD = "a" * 40, "b" * 40
 NOW = dt.datetime(2026, 12, 29, 12, 0, tzinfo=dt.timezone.utc)
 ONE, TWO, AUTHOR = "session_11111111", "session_22222222", "session_99999999"
@@ -36,6 +37,7 @@ class World:
     """Поддельный GitHub: PR задаются списком, заявки из --take попадают в комментарии."""
 
     def __init__(self):
+        self.repo, self.checks = REPO, Q.REQUIRED
         self.prs, self.posts, self.before_post, self.lag = {}, [], None, False
         self.reruns, self.rules, self.extra = [], None, []
 
@@ -60,7 +62,7 @@ class World:
             if not self.lag:
                 self.prs[number]["comments"].append(comment(cid, args[-1][len("body="):], 0))
             return json.dumps({"id": cid})
-        path = args[6][len("repos/%s/" % REPO):]
+        path = args[6][len("repos/%s/" % self.repo):]
         if "page=1" not in args and any(a.startswith("page=") for a in args):
             return json.dumps([])
         if path == "pulls":
@@ -73,17 +75,17 @@ class World:
             state = {p["conclusion"] for p in self.prs.values()}.pop()
             return json.dumps({"check_runs": [] if state == "нет" else [
                 {"id": 10, "name": n, "head_sha": HEAD, "status": "completed" if state else "in_progress", "conclusion": state}
-                for n in Q.REQUIRED] + self.reruns + self.extra}
+                for n in self.checks] + self.reruns + self.extra}
                               if parts[2] == "check-runs" else {"statuses": []})
         if parts[0] in ("pulls", "issues"):
             return json.dumps(self.prs[int(parts[1])][parts[2] if len(parts) > 2 else "pr"])
         raise gate.ApiError("404 " + path)
 
     def items(self):
-        return {i.number: i for i in Q.read_queue(snap.ReadOnlyApi(REPO, self), NOW)}
+        return {i.number: i for i in Q.read_queue(snap.ReadOnlyApi(self.repo, self), NOW)}
 
     def take(self, role, session):
-        api = snap.ReadOnlyApi(REPO, self)
+        api = snap.ReadOnlyApi(self.repo, self)
         return Q.take(api, Q.read_queue(api, NOW), role, session, lambda: NOW)
 
 
@@ -426,6 +428,30 @@ class Queue(OwnCache):
         w = World().add(1)
         w.rules = ["backend", "новая", "Приемка"]
         self.assertEqual(w.items()[1].waits, "проверки: новая")
+
+    def test_articles_repo_has_its_own_check(self):
+        for checks, need in (((CONTENT_CHECK,), True), (Q.REQUIRED, False)):
+            with self.subTest(checks):
+                w = World().add(1)
+                w.repo, w.checks = CONTENT, checks
+                self.assertEqual(w.items()[1].waits, "" if need else "проверки: " + CONTENT_CHECK)
+                self.assertEqual(bool(w.take("документы", ONE)), need)
+        w = World().add(1)  # в ech эта проверка обязательные не заменяет
+        w.checks = (CONTENT_CHECK,)
+        self.assertIn("backend", w.items()[1].waits)
+
+    def test_articles_queue_reviews_its_own_branches(self):
+        for ref, repo, ours in (("gen/a/2027-01-02-1", CONTENT, False), ("topics/a/2027-01-02", CONTENT, False),
+                                ("improve/a/2027-01-02", CONTENT, False), ("seeds/a/2027-01-02", CONTENT, False),
+                                ("rejected/gen/a/1", CONTENT, False), ("claude/gen/x", CONTENT, True),
+                                ("plan/a/2027-01-02", CONTENT, True), ("gen/a/2027-01-02-1", REPO, True)):
+            with self.subTest(ref=ref, repo=repo):
+                w = World().add(1, head={"sha": HEAD, "ref": ref})
+                w.repo, w.checks = repo, (CONTENT_CHECK,) if repo == CONTENT else Q.REQUIRED
+                text = Q.render(list(w.items().values()), NOW)
+                self.assertEqual("#1 очередь статей" in text, not ours)
+                self.assertEqual(bool(w.take("документы", ONE)), ours)
+                self.assertEqual(w.posts, [1] if ours else [])
 
     def test_incomplete_frees_the_role_for_another_session(self):
         w = World().add(1, [claim(1, "сломай", ONE), verdict(2, "сломай", ONE, "INCOMPLETE")])

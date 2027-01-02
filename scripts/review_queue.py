@@ -40,6 +40,10 @@ PASSED = frozenset(("success", "skipped", "neutral"))
 RED = frozenset(("failure", "timed_out", "action_required", "startup_failure", "stale"))
 # Обязательные проверки main без самой «Приемки», если правила GitHub не прочитались (docs/REVIEW-TIERS.md, раздел 8)
 REQUIRED = ("backend", "frontend", "bootstrap", "check", "Кабинет в браузере (демо-API)", "Нет содержимого внешних клиентов")
+CONTENT_REPO = "bogdan0dzuba/ech-content"  # закрытый репозиторий статей: правил ветки там нет, проверка одна (content-ci.yml)
+CONTENT_REQUIRED = ("Карточки и допуск статей",)
+# Ветки очереди статей: такие PR проверяет и сливает ее следующий запуск по своим правилам (docs/CONTENT-QUEUE-RUN.md)
+CONTENT_BRANCH = re.compile(r"(?:gen|topics|improve|seeds|rejected)/")
 
 
 def whole(body: str) -> bool:
@@ -159,7 +163,8 @@ def missing_roles(level: str, roles: dict) -> list[str]:
 @functools.lru_cache(maxsize=None)
 def required(api) -> tuple[str, ...]:
     """Обязательные проверки по действующим правилам main, один запрос на запуск команды."""
-    return tuple(n for n in snapshot.required_checks(api, "main") or () if n != gate.CHECK_NAME) or REQUIRED
+    return tuple(n for n in snapshot.required_checks(api, "main") or () if n != gate.CHECK_NAME) or (
+        CONTENT_REQUIRED if api.repo == CONTENT_REPO else REQUIRED)
 
 
 def checks_left(api, sha: str) -> tuple[list[str], list[str], list[str], bool]:
@@ -183,6 +188,9 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
     item = Item(number, " ".join(pr["title"].split()), pr["head"]["sha"].lower())
     if pr.get("draft"):
         item.author = "черновик"
+        return item
+    if api.repo == CONTENT_REPO and CONTENT_BRANCH.match(pr["head"]["ref"]):
+        item.waits = "очередь статей: проверит и сольет ее следующий запуск"
         return item
     files, commits, comments = (api.pages(base + path % number) for path in
                                 ("/pulls/%d/files", "/pulls/%d/commits", "/issues/%d/comments"))

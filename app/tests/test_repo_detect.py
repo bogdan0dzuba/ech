@@ -803,11 +803,12 @@ def test_contract_html_body_without_astro_goes_to_team():
     assert s.format == {**RepoFormat.parse(ASTRO_HTML, SITE).to_json(), "body": "markdown"}
 
 
-def test_contract_industry_field_missing_in_ordinary_articles_is_fine():
-    """Поле отрасли есть только у страниц под отрасли: его отсутствие в шапках статей договору не противоречит."""
-    contract = {**CONTRACT, "fields": {**CONTRACT["fields"], "segment": "industry"}}
+def test_contract_offer_fields_missing_in_ordinary_articles_are_fine():
+    """Поля отрасли и услуги есть только у таких страниц: их отсутствие в шапках статей договору не противоречит."""
+    contract = {**CONTRACT, "fields": {**CONTRACT["fields"], "segment": "industry", "service": "service"}}
     s = run(contract_site(contract, files={"blog/alpha.md": blog_post()}), Live({SITE + "/blog/alpha/"}))
     assert "contract_fields_mismatch" not in s.warnings and s.format["fields"]["segment"] == "industry"
+    assert s.format["fields"]["service"] == "service"
 
 
 def test_contract_fields_not_in_articles_warns():

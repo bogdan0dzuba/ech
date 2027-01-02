@@ -88,6 +88,8 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
   add(leadForm, 'h3', { id: 'lead-h' });
   add(leadForm, 'p', { class: 'audit-msg' });
   const input = add(leadForm, 'input', { 'data-f': 'contact' });
+  const mail = add(leadForm, 'input', { 'data-f': 'mail' });
+  const news = add(leadForm, 'input', { 'data-f': 'news', 'data-version': '2026-12-11' });
   const agree = add(leadForm, 'input', { 'data-f': 'consent' });
   add(leadForm, 'button', { 'data-act': 'send' });
   add(leadForm, 'button', { 'data-act': 'close' });
@@ -148,6 +150,7 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
       }
       assert.equal(url.pathname, reportPath + '/lead');
       const body = JSON.parse(options.body);
+      if (browser.refuse) return Response.json({ error: browser.refuse }, { status: 422 });
       if (body.consent.version !== browser.report.lead.consent_version) {
         return Response.json({ error: 'consent_version_mismatch' }, { status: 409 });
       }
@@ -157,7 +160,7 @@ function visit(initial = report(), { serverApi = api, consent = consentVersion }
   });
   website.value = 'example.com';
   return Object.assign(browser, {
-    notice, out, dialog, input, agree, document,
+    notice, out, dialog, input, mail, news, agree, document,
     start: () => form.dispatchEvent(new Event('submit', { cancelable: true })),
     tick: () => interval(),
     button: (act) => out.querySelector('[data-act=' + act + ']'),
@@ -350,6 +353,49 @@ test('имя в Telegram уходит как Telegram, опечатка до с�
   assert.deepEqual(JSON.parse(sent()[0].body).contact, { kind: 'telegram', value: '@Ivan_Seo' });
 });
 
+test('почта необязательна: без нее в заявке ее нет, опечатка до сервера не доходит', async () => {
+  const browser = visit();
+  await openForm(browser);
+  const sent = () => browser.requests.filter((r) => r.path.endsWith('/lead'));
+  for (const bad of ['ivan', 'ivan@', 'ivan@site', 'a b@site.ru', 'a@b.ru, c@d.ru', 'a@@b.ru']) {
+    browser.mail.value = bad;
+    browser.submit();
+    await flush();
+    assert.equal(sent().length, 0, bad);
+    assert.match(browser.dialog.textContent, /оставьте поле пустым/);
+  }
+  browser.mail.value = '  ';
+  browser.news.checked = true; // отметка без почты ничего не значит
+  browser.submit();
+  await flush();
+  assert.ok(!('mail' in JSON.parse(sent()[0].body)));
+  assert.match(browser.notice.textContent, /менеджер уточнит/);
+});
+
+for (const news of [false, true]) test(`почта с отчетом ${news ? 'и согласием' : 'без согласия'} на советы и предложения`, async () => {
+  const browser = visit();
+  await openForm(browser);
+  browser.mail.value = ' Ivan@Pochta.example ';
+  browser.news.checked = news;
+  browser.submit();
+  await flush();
+  const { mail } = JSON.parse(browser.requests.find((r) => r.path.endsWith('/lead')).body);
+  assert.deepEqual(mail, { address: 'Ivan@Pochta.example', news, news_version: news ? '2026-12-11' : null });
+  assert.match(browser.notice.textContent, /отправим и на почту/);
+  assert.equal(/нажмите в письме «Подтвердить»/.test(browser.notice.textContent), news);
+});
+
+test('сервер не принял почту: окно остается с объяснением', async () => {
+  const browser = visit();
+  await openForm(browser);
+  browser.refuse = 'bad_mail';
+  browser.mail.value = 'ivan@pochta.example';
+  browser.submit();
+  await flush();
+  assert.ok(browser.dialog.open);
+  assert.match(browser.dialog.textContent, /Проверьте адрес почты/);
+});
+
 for (const consent of ['', consentVersion]) test(`контакты сервер не принимает${consent && ', хотя согласие на сайте есть'}: полный отчет предлагаем запросить письмом, телефон не спрашиваем`, async () => {
   const page = visit(report(false, { open: false, consent_version: null }), { consent });
   page.start();
@@ -371,6 +417,29 @@ test('«Главное, что мешает» говорит, что не так
   assert.match(top, /Главная закрыта от индексации/);
   assert.match(top, /Нет title/);
   assert.doesNotMatch(top, /не закрыта/);
+});
+
+test('публикации: вывод виден сразу, таблица площадок только в открытом отчете', async () => {
+  const publications = { title: 'Мы нашли немного ваших публикаций', text: 'Пояснение вывода.', places: null };
+  const closed = visit({ ...report(), publications });
+  closed.start();
+  await flush();
+  const box = closed.out.querySelector('.arep-pub');
+  assert.match(box.textContent, /Мы нашли немного ваших публикаций.*Пояснение вывода\./);
+  assert.equal(box.querySelector('table'), null);
+
+  const places = [{ name: 'Дзен', now: 'На главной не нашли', add: 'Обсудим отдельно' }];
+  const open = visit({ ...report(true), publications: { ...publications, places, note: 'Число для тарифа.' } });
+  open.start();
+  await flush();
+  assert.match(open.out.querySelector('.arep-pub').querySelector('table').textContent, /Дзен.*На главной не нашли.*Обсудим отдельно/);
+  assert.match(open.out.querySelector('.arep-pub').textContent, /Обсудим отдельно\s*Число для тарифа\./);
+
+  // отчет до этой правки: публикаций в ответе нет
+  const old = visit(report(true));
+  old.start();
+  await flush();
+  assert.equal(old.out.querySelector('.arep-pub'), null);
 });
 
 test('сервер проверки не подключен: форма открывает письмо с адресом сайта и ничего не отправляет сама', () => {

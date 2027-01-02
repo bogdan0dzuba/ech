@@ -338,17 +338,35 @@ def existing_articles(cdir: Path) -> tuple[set, dict]:
     return slugs, per_day
 
 
-def assign_date(topic: Topic, start: dt.date, per_day: dict, limit: int) -> dt.date:
-    """Дата публикации темы. Дата из плана не раньше --start (окно согласования) и в пределах статей в день (З1)."""
+MONTH_CAP_RE = re.compile(r"# month_cap=([1-9]\d{0,3})")  # как app/echo_api/generation_input.MONTH_CAP_MARK (тест сверяет)
+
+
+def month_cap(cdir: Path) -> int | None:
+    """Потолок статей месяца из отметки сервера в site-pages.tsv. Нет отметки: ограничения нет или сервер его не назвал."""
+    pages = cdir / "site-pages.tsv"
+    lines = pages.read_text(encoding="utf-8").splitlines() if pages.is_file() and not pages.is_symlink() else []
+    return next((int(m.group(1)) for line in lines if (m := MONTH_CAP_RE.fullmatch(line))), None)
+
+
+def month_full(day: dt.date, per_day: dict, cap: int | None) -> bool:
+    """В месяце этого дня уже столько статей, сколько примет импорт: сверх потолка он статью не возьмет."""
+    return cap is not None and sum(n for d, n in per_day.items() if (d.year, d.month) == (day.year, day.month)) >= cap
+
+
+def assign_date(topic: Topic, start: dt.date, per_day: dict, limit: int, cap: int | None = None) -> dt.date:
+    """Дата публикации темы. Дата из плана не раньше --start (окно согласования) и в пределах статей в день (З1).
+    cap: статей в календарном месяце, полный месяц пропускается."""
     if topic.date:
         if topic.date < start:
             raise GenError(f"тема {topic.slug}: дата {topic.date} раньше {start}, клиент не успеет согласовать")
         if per_day.get(topic.date, 0) >= limit:
             raise GenError(f"тема {topic.slug}: на {topic.date} уже {limit} статьи клиента (предел в день)")
+        if month_full(topic.date, per_day, cap):
+            raise GenError(f"тема {topic.slug}: в месяце {topic.date:%Y-%m} уже {cap} статей, это потолок месяца клиента")
         d = topic.date
     else:
         d = start
-        while per_day.get(d, 0) >= limit:
+        while per_day.get(d, 0) >= limit or month_full(d, per_day, cap):
             d += dt.timedelta(days=1)
     per_day[d] = per_day.get(d, 0) + 1
     return d
@@ -681,7 +699,8 @@ def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | N
             continue
         todo.append(t)
     todo = todo[:max_articles]
-    days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
+    cap = month_cap(cdir)
+    days = {t.slug: assign_date(t, start, per_day, per_day_limit, cap) for t in todo}  # до вызова модели (З1)
     return Selection(cfg, cdir, brief, brief_sha, todo, notes, days, per_day, today, start)
 
 
@@ -963,6 +982,7 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
     entries = task_entries(task)
     texts = read_answers(answers, set(entries))
     cdir, per_day = check_task_topics(task, entries, set(texts), repo, today)
+    cap = month_cap(cdir)
     parsed, bad = {}, []
     for slug in entries:
         if slug in texts:
@@ -976,6 +996,8 @@ def ingest(repo: Path, task_path: Path, answers: Path, cfg_path: Path | None, mo
         day = dt.date.fromisoformat(entries[slug]["date"])
         if per_day.get(day, 0) >= task["per_day"]:
             raise GenError(f"тема {slug}: на {day} уже {task['per_day']} статьи клиента (предел в день)")
+        if month_full(day, per_day, cap):  # место заняла статья, влитая после prepare
+            raise GenError(f"тема {slug}: в месяце {day:%Y-%m} уже {cap} статей, это потолок месяца клиента, повторите prepare")
         per_day[day] = per_day.get(day, 0) + 1
     created, written = [], []
     try:

@@ -32,7 +32,9 @@ def extend(stored, crawl):
             check(site, None, "unknown", items, [])
         except Exception:  # noqa: BLE001 - одна сломанная проверка не лишает посетителя остального отчета
             continue
-    items = [i for i in items if i["id"] not in SKIP]
+    # сайт открывает любой адрес: адрес с другим слешем тоже открылся поэтому, причину называет soft_404
+    skip = SKIP | {"dup_slash"} if crawl.get("missing") else SKIP
+    items = [i for i in items if i["id"] not in skip]
     found = [{"id": i["id"], "title": i["title"], "severity": i["severity"], "count": i["count"], "of": i["of"],
               "pages": i["where"], "fix": i["fix"]} for i in items]
     if crawl.get("missing"):

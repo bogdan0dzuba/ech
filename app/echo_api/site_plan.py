@@ -177,6 +177,12 @@ def _short(url):
     return audit_pages._short_path(url)
 
 
+def _move(old, new):
+    """«откуда → куда». Пути равны, если переадресация только меняет http или www: тогда адреса целиком."""
+    a, b = _short(old), _short(new)
+    return "%s → %s" % ((old[:120], new[:120]) if a == b else (a, b))
+
+
 def _key(url):
     """Адрес страницы для сравнения: без схемы, www и слеша в конце (одна страница под разными записями)."""
     try:
@@ -212,7 +218,10 @@ def _blocked(p):
 def _row_addr(row):
     """Адрес страницы в строке «Где» (адрес, пробел, пояснение); у строки без адреса весь текст. Ключ сравнения прогонов."""
     row = str(row)
-    return row.split(" ", 1)[0].rstrip(":") if row.startswith(("/", "http")) else row
+    if not row.startswith(("/", "http")):
+        return row
+    addr = row.split(" ", 1)[0].rstrip(":")
+    return _short(addr) if " → " in row else addr  # у переадресации с http на https адрес в строке целиком (_move)
 
 
 def _indexable(p):
@@ -380,7 +389,7 @@ def _c_redirects(site, src, engine, out, cover):
         # ссылка именно на этот адрес: _key не различает http, www и слеш в конце, а переадресация часто только в них
         n = sum(1 for s in site.inbound.get(_key(p["requested"]), ()) if p["requested"] in s["links"]) if p.get("requested") else 0
         if n:
-            internal.append("%s → %s (ссылок: %d)" % (_short(p["requested"]), _short(p["url"]), n))
+            internal.append("%s (ссылок: %d)" % (_move(p["requested"], p["url"]), n))
     for cid, rows, sev in (("redirect_chain", chain, "warning"), ("internal_redirects", internal, "info")):
         if rows:
             out.append(_item(cid, "indexing", sev, TITLES[cid], "%s: %d из %d страниц" % (TITLES[cid], len(rows), len(have)), rows, len(rows),
@@ -402,7 +411,7 @@ def _c_sitemap(site, src, engine, out, cover):
     errors = [_short(u) for u, p in found if not _has_html(p) and p["status"] >= 400 and not _blocked(p) and p["status"] not in (401, 403, 429)]
     noindex = [_short(u) for u, p in found if _has_html(p) and p.get("noindex")]
     # адрес из карты переадресует (в том числе с http на https или на другой путь): в карте должны стоять конечные адреса
-    redirects = ["%s → %s" % (_short(u), _short(p["url"])) for u, p in found if _indexable(p) and p.get("requested") == u]
+    redirects = [_move(u, p["url"]) for u, p in found if _indexable(p) and p.get("requested") == u]
     if not found:
         for cid in ids[:3]:
             cover.append(_cover(cid, TITLES[cid], "indexing", "no_data", "адреса из карты в обход не попали"))

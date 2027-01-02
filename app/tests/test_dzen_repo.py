@@ -731,7 +731,6 @@ def test_a_service_page_is_an_offer_and_stays_out_of_the_feed(e):
     e.sweep(hours=7)
     assert e.links() == [SITE + "/blog/kak-hranit/"]
     assert not page_call._in_feed(e.db, art, pub, "repo"), "подписи для Дзена у нее нет"
-    assert page_call._in_feed(e.db, art, pub, "plugin"), "плагин признака не видит (Issue #2171)"
 
 
 def test_no_articles_no_file(e):

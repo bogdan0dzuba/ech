@@ -60,10 +60,10 @@
 
 Проба и диагностика сайта, план оптимизации, безопасная правка, настройка под ключ, блог на поддомене, IndexNow.
 
-- Сервер: `blog*` `domain_info` `domain_names` `improve_text` `improve_wp` `indexnow*` `own_sites` `page_edit*` `page_improve*` `page_merge*` `page_check` `page_trials` `page_watch*` `learning_cycle` `robots_txt` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `admin_page_edit_routes` `admin_site_edit_routes` `admin_page_merge_routes` `site_plan*` `site_probe` `site_retire` `site_setup*` `ai_bots*`
+- Сервер: `blog*` `domain_info` `domain_names` `improve_text` `improve_wp` `indexnow*` `own_sites` `page_edit*` `page_improve*` `page_lift` `page_merge*` `page_check` `page_trials` `page_watch*` `learning_cycle` `robots_txt` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `admin_page_edit_routes` `admin_site_edit_routes` `admin_page_merge_routes` `site_plan*` `site_probe` `site_retire` `site_setup*` `ai_bots*`
 - Кабинет: `screens/Blog*` `screens/PageCycle*` `screens/PageEdit*` `pageEdit*` `screens/PageTrial*` `screens/PageWatch*` `screens/QuickSite*` `screens/SiteConnections*` `screens/SiteEdit*` `screens/siteEdit*` `screens/SitePlan*` `screens/sitePlan*` `screens/SiteSetupCard*` `screens/Found*` `screens/FirstDiagnostics*` `blogConnect*` `blogPlace*` `siteSetup*` `setupTasks*` `found*`
-- Документы: `CABINET.md` `PAGE-POLICY.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md` `PAGE-EDIT.md` `PAGE-IMPROVE.md` `PAGE-TRIALS.md` `LEARNING-CYCLE.md`
-- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_improve_channel.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_page_edit.py tests/test_page_improve*.py tests/test_admin_page_edit.py tests/test_page_file.py tests/test_page_merge.py tests/test_page_merge_files.py tests/test_page_links.py tests/test_page_trials.py tests/test_learning_cycle.py tests/test_page_watch.py tests/test_page_check.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_site_probe.py tests/test_site_retire.py tests/test_site_setup*.py tests/test_ai_bots.py`
+- Документы: `CABINET.md` `PAGE-POLICY.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md` `PAGE-EDIT.md` `PAGE-IMPROVE.md` `PAGE-LIFT.md` `PAGE-TRIALS.md` `LEARNING-CYCLE.md`
+- Тесты сервера: `cd app && pytest -q tests/test_blog*.py tests/test_domain_info.py tests/test_improve_channel.py tests/test_indexnow*.py tests/test_own_sites.py tests/test_page_edit.py tests/test_page_improve*.py tests/test_page_lift.py tests/test_admin_page_edit.py tests/test_page_file.py tests/test_page_merge.py tests/test_page_merge_files.py tests/test_page_links.py tests/test_page_trials.py tests/test_learning_cycle.py tests/test_page_watch.py tests/test_page_check.py tests/test_site_blog.py tests/test_site_check.py tests/test_site_diagnostics.py tests/test_site_domain_lock.py tests/test_site_edit*.py tests/test_site_index.py tests/test_site_links.py tests/test_admin_site_links.py tests/test_site_plan*.py tests/test_site_probe.py tests/test_site_retire.py tests/test_site_setup*.py tests/test_ai_bots.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Blog src/screens/PageCycle src/screens/PageEdit src/pageEdit src/screens/PageTrial src/screens/PageWatch src/screens/QuickSite src/screens/SiteConnections src/screens/SiteEdit src/screens/siteEdit src/screens/SitePlan src/screens/sitePlan src/screens/SiteSetupCard src/screens/Found src/screens/FirstDiagnostics src/blogConnect src/blogPlace src/siteSetup src/setupTasks src/found`
 
 ## [Компания и бриф](code-map/company.md)
@@ -120,10 +120,10 @@
 
 Открытый аудит сайта на лендинге, отчет и PDF, аудит для продаж в админке, заявки и срок их хранения, привязка отчета к кабинету.
 
-- Сервер: `audit_*` `admin_leads_routes` `sales` `sales_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
+- Сервер: `audit_*` `lead_mail` `admin_leads_routes` `sales` `sales_routes` `sales_audit` `vk_reader` `admin_sales_audit_routes`
 - Кабинет: `screens/Audit*` `auditKey*` `admin/Leads*` `admin/LeadCo*` `admin/leads*` `admin/Sale*` `admin/sales*` `admin/AddLead*` `admin/Proposal*` `admin/SiteBot*` `admin/VkKey*`
 - Документы: `CABINET.md` `AUDIT-PUBLIC.md` `AUDIT-AI.md`
-- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_sales_*.py tests/test_site_bot.py tests/test_vk_reader.py`
+- Тесты сервера: `cd app && pytest -q tests/test_audit_*.py tests/test_lead_mail.py tests/test_sales_*.py tests/test_site_bot.py tests/test_vk_reader.py`
 - Тесты кабинета: `cd web && npx vitest run src/screens/Audit src/auditKey src/admin/Leads src/admin/LeadCo src/admin/leads src/admin/Sale src/admin/sales src/admin/AddLead src/admin/Proposal src/admin/SiteBot src/admin/VkKey`
 
 ## [Отчеты и оповещения](code-map/reports.md)

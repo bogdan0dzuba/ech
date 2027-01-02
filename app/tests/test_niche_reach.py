@@ -1,5 +1,6 @@
 """Замер ниши: разбор страниц Telegram и ответов ВКонтакте, сравнение с обычной записью канала. Сети нет."""
 import json
+import re
 import time
 import urllib.parse
 from collections import Counter
@@ -276,6 +277,7 @@ def test_words_leave_without_people_links_and_nicks():
 
 @pytest.mark.parametrize("text, want", [
     ("Спросили [id229404|Мельник] о котле", "Спросили о котле"), ("@id229404 (Мельник) ответил", "ответил"),
+    ("[id5:bp-1_2|Мельник], котел шумит", ", котел шумит"), ("Пишет @ivan.petrov о котле", "Пишет о котле"),
     ("В [club12|Котлы и печи] обзор", "В Котлы и печи обзор"), ("[https://vk.com/id5|Иван] о котле", "ИМЯ1 о котле"),
     ("[idea.ru|Идеи] для кухни", "Идеи для кухни"), ("В телеграм marina_shop про котлы", "В про котлы"),
     ("Инстаграм reels для салона", "Инстаграм reels для салона"), ("Магазин kotly.shop открылся", "Магазин открылся"),
@@ -290,12 +292,30 @@ def test_surname_on_the_next_line_is_hidden():
 
 def test_long_words_are_cut():
     title, rest = nr.said("слово " * 60 + "\n" + "дальше " * 90)
-    assert len(title) <= nr.TITLE + 1 and title.endswith("слово…")
-    assert len(rest) <= nr.REST + 1 and rest.endswith("дальше…")
+    assert nr.TITLE - 10 < len(title) <= nr.TITLE + 1 and title.endswith("слово…")
+    assert nr.REST - 10 < len(rest) <= nr.REST + 1 and rest.endswith("дальше…")
     for size in range(150, 162):  # метка длиннее имени, а длиннее предела скрипт не примет ни одного ответа
         names = "Оля и Аня рассказали " + "слово " * 40
         title, rest = nr.said(names[:size] + "\n" + names + names[:size])
         assert len(title) <= nr.TITLE + 1 and len(rest) <= nr.REST + 1, size
+
+
+def test_people_on_the_edge_are_hidden_before_the_cut():
+    for size in range(nr.TITLE - 30, nr.TITLE + 1):
+        start = ("слово " * 40)[:size].rstrip() + " "
+        said = " ".join(nr.said(start + "Анна Мельник, +7 916 123-45-67\n" + "дальше " * 20 + start + "Анна Мельник"))
+        assert "Мельник" not in said and "+7" not in said and "Анна" not in said, size
+    assert nr.said("а" * (nr.TITLE + nr.SPARE + 5)) is None  # одно слово длиннее предела: показывать нечего
+
+
+def test_people_on_the_edge_of_the_spare_are_hidden_too():
+    """Метка короче имени: в плотном списке край запаса после скрытия попадает в показ."""
+    people = "Анна Мельник, Павел Зайцев, Ольга Кузнецова, Игорь Соколов, +7 916 123-45-67, "
+    for size in range(80):
+        names = ("слово " * 20)[:size].rstrip() + " " + people * 6
+        for said in nr.said(names), nr.said("Окна\n" + names):
+            shown = " ".join(said)
+            assert not re.search("Мельник|Зайцев|Кузнецов|Соколов|Анна|Павел|Ольга|Игорь|916", shown), (size, shown)
 
 
 def test_text_that_cannot_be_cleaned_does_not_leave(monkeypatch):
@@ -348,6 +368,17 @@ def test_client_snapshot():
     assert counts == {"read_ok": 2, "read_few": 1, "read_closed": 1, "without_text": 1, "posts": 7}
 
 
+def test_bought_views_are_neither_a_topic_nor_a_form():
+    posts = [post(n, 100) for n in range(1, 21)] + [post(30, 1500, "Котел шумит?"), post(31, 1501, "Премьера в банке?")]
+    counts = Counter()
+    order = [("telegram", "bank"), ("vk", "club")]  # во ВКонтакте запись разносит лента, предела там нет
+    got = nr.client(order, DAY, lambda *_a: nr.Source("ok", posts, "https://t.me/a/"), counts)
+    assert [(s["posts"], s["hits"]) for s in got["sources"]] == [(21, 1), (22, 2)]
+    assert [(p["platform"], p["title"]) for p in got["posts"]] == [
+        ("vk", "Премьера в банке?"), ("telegram", "Котел шумит?"), ("vk", "Котел шумит?")]
+    assert got["forms"]["telegram"]["hits"] == 1 and counts["bought"] == 1
+
+
 def test_habit_of_one_channel_is_not_a_reason_for_views():
     """Канал, где фото в каждой записи, набирает чаще другого: по общей куче фото казалось бы причиной."""
     def channel(photo, loud):
@@ -369,12 +400,12 @@ def test_one_client_does_not_get_more_than_the_limit():
 
 
 def test_build_without_the_key_still_reads_telegram(monkeypatch):
-    fetch, _ = site("".join(message(n, "100" if n < 20 else "5K") for n in range(1, 22)))
+    fetch, _ = site("".join(message(n, "100" if n < 20 else "1K") for n in range(1, 22)))
     items = [("a", [("vk", "kotly"), ("telegram", "lead")])]
     got = nr.build(items, fetch, lambda: None, today=DAY)
     assert set(got) == {"schema", "items", "counts"} and got["schema"] == 1
     assert got["counts"] == {"clients": 1, "sources": 2, "read_no_key": 1, "read_ok": 1, "posts": 2}
-    assert [p["times"] for p in got["items"][0]["posts"]] == [50, 50] and got["items"][0]["slug"] == "a"
+    assert [p["times"] for p in got["items"][0]["posts"]] == [10, 10] and got["items"][0]["slug"] == "a"
     assert got["items"][0]["date"] == DAY.isoformat()
     days = [datetime.now(nr.MSK).date().isoformat()]
     today = nr.build([("a", [("vk", "kotly")])], fetch, lambda: None)["items"][0]["date"]
@@ -387,7 +418,8 @@ def test_build_without_the_key_still_reads_telegram(monkeypatch):
     assert nr._key() is None
 
 
-@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"date": None}, {"attachments": 5}, {"views": 5}])
+@pytest.mark.parametrize("odd", [{"date": 10**18}, {"date": -10**14}, {"date": None}, {"attachments": 5}, {"views": 5},
+                                 {"views": {"count": "много"}}, {"views": {"count": -1}}, {"id": None}, {"id": 0}])
 def test_strange_answer_of_one_channel_does_not_stop_the_others(odd):
     fetch, _ = site(message(1))
     items = [("a", [("vk", "kotly"), ("telegram", "lead")])]
@@ -421,7 +453,7 @@ def test_repository_script_and_server_understand_each_other(tmp_path):
     (folder / "sources.txt").write_text("telegram lead\ntelegram gone\nvk kotly\n", encoding="utf-8")
     items = nr.parse(json.dumps(script.build_request(tmp_path)[0]))
     assert items == [("klient", [("telegram", "lead"), ("telegram", "gone"), ("vk", "kotly")])]
-    page = "".join(message(n, "100" if n < 20 else "5K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
+    page = "".join(message(n, "100" if n < 20 else "1K", text="Совет %d " % n + "слово " * 200) for n in range(1, 22))
     wall = [record(n, 9000 if n == 30 else 90, text="Окна\nтекут") for n in range(10, 31)]
 
     def fetch(url):

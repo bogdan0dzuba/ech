@@ -1,6 +1,6 @@
 """Проект, скрытый от остальных администраторов (Issue #1671): для них его нет ни в одном маршруте."""
 import uuid
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select, text
@@ -15,7 +15,7 @@ from test_person_locks import act, meet
 from test_projects_isolation import H, at, world  # noqa: F401
 from test_service_package import plan_of
 
-from echo_api import access, alerts, client_slug, client_stall, hidden_projects, team_project, tg_format
+from echo_api import access, alerts, client_slug, client_stall, hidden_projects, lead_mail, team_project, tg_format
 from echo_api import service_package as sp
 from echo_api.finance import business
 from echo_api.finance.models import ClientPayment, FinAccount, FinTransaction
@@ -66,9 +66,9 @@ def case(world, db, gw):  # noqa: F811
         client = db.get(Client, cid)
         client.test = name == "P3"
         client.name, client.contact_name = mark + " фирма", mark + " контакт"
-        sp.assign(db, cid, boss, plan.id, date(2026, 12, 1), kind="paid", price_minor=100, months=1)
+        sp.assign(db, cid, boss, plan.id, sp.today().replace(day=1), kind="paid", price_minor=100, months=1)
         today = now().date()
-        operation(db, account, (today.month, today.day), "in", 700, category=income, client=client, purpose=mark,
+        operation(db, account, today, "in", 700, category=income, client=client, purpose=mark,
                   counterparty_name=mark + " плательщик", counterparty_inn="7700000009", note="заметка", bank_ref="ref")
         tx = db.scalar(select(FinTransaction.id).where(FinTransaction.client_id == cid))
         db.add(ClientPayment(client_id=cid, amount_minor=700, paid_on=today, period_from=today, period_to=today))
@@ -301,7 +301,7 @@ def test_bank_rows_stay_without_the_name(case, db):
 
 def test_search_still_finds_an_unbound_receipt(case, db):
     today = now().date()
-    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "in", 5, purpose="Свободный приход")
+    operation(db, db.scalar(select(FinAccount)), today, "in", 5, purpose="Свободный приход")
     hide(case)
     found = case.staff.get("/api/admin/finance/transactions", params={"q": "свободный"}).json()
     assert [x["purpose"] for x in found["items"]] == ["Свободный приход"]
@@ -325,7 +325,7 @@ def test_hiding_while_support_starts_again(case, db, hide_first):
 def test_cost_paid_from_the_bank_account(case, db):
     """Списание связано с проектом только расходом: клиента в самой операции нет, а назначение называет сайт."""
     url, today = "/api/admin/finance/transactions", now().date()
-    operation(db, db.scalar(select(FinAccount)), (today.month, today.day), "out", 555, purpose="Домен mark-p3.example",
+    operation(db, db.scalar(select(FinAccount)), today, "out", 555, purpose="Домен mark-p3.example",
               category=category(db, "Домены"))
     tx = str(db.scalar(select(FinTransaction.id).where(FinTransaction.amount_minor == 555)))
     cost = {"fin_transaction_id": tx, "kind": "acquisition", "occurred_on": today.isoformat(), "amount_minor": 555}
@@ -491,6 +491,19 @@ def test_consent_withdrawal_reaches_the_hidden_lead(case, db):
     assert (r.status_code, r.json()["erased"]) == (200, 2)
     db.expire_all()
     assert not db.scalar(select(func.count()).select_from(AuditReport).where(AuditReport.contact_enc.is_not(None)))
+
+
+def test_mail_refusal_reaches_the_hidden_lead_without_naming_it(case, db):
+    """Отказ от писем действует и на заявку скрытого проекта, а журнал ее номера сотруднику не выдает."""
+    leads = db.scalars(select(AuditReport.id).where(AuditReport.contact_enc.is_not(None))).all()
+    for rid in leads:
+        lead_mail.attach(db, db.get(AuditReport, rid), "mark-p3@mail.example", True)
+    db.commit()
+    hide(case)
+    r = case.staff.post("/api/admin/audit-leads/stop-mail", headers=H, json={"email": "mark-p3@mail.example"})
+    assert (r.status_code, r.json()) == (200, {"stopped": len(leads), "unreadable": 0}) and leads
+    entry = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("audit_mail.%"))).one()
+    assert entry.object_id == "" and not any(str(rid) in str(entry.detail) for rid in leads)
 
 
 def test_used_invite_of_a_hidden_client_is_replaced(case, db):

@@ -533,7 +533,7 @@ def limited(headers, body: str, now: float) -> tuple[float, str] | None:
         wait, what = 60.0, "GitHub ограничил частоту запросов"
     else:
         return None
-    return wait, "%s, ждать до %s МСК, пересчет пройдет сам" % (what, time.strftime("%H:%M", time.gmtime(now + wait + 3 * 3600 + 59)))
+    return wait, "%s, ждать до %s МСК, пересчет после ближайшего CI" % (what, time.strftime("%H:%M", time.gmtime(now + wait + 3 * 3600 + 59)))
 
 
 class Api:
@@ -1189,7 +1189,7 @@ def evaluate_pr(api: Api, number: int, default_branch: str, reporter: Reporter) 
 def missed(api: Api, default_branch: str, now: float) -> list[int]:
     """PR, которым нужен новый расчет после сорванного: их событие уже прошло, и сами они ждали бы вечно. Сорванных
     запусков ворот за SWEEP_WINDOW нет: один запрос и пустой список. Иначе PR, у которых «Приемка» не записана после
-    последнего сорванного запуска, застряла на начале расчета или записана сбоем."""
+    последнего сорванного запуска, застряла на начале расчета, записана сбоем или гонкой расчетов."""
     def stamp(age: float) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age))
     broken = api.get("/repos/%s/actions/workflows/review-gate.yml/runs" % api.repo, {"status": "failure", "per_page": 1})
@@ -1201,7 +1201,7 @@ def missed(api: Api, default_branch: str, now: float) -> list[int]:
         seen = api.get("/repos/%s/commits/%s/statuses" % (api.repo, p["head"]["sha"]), {"per_page": 100})
         last = next((s for s in seen if s.get("context") == CHECK_NAME), None)  # от новых к старым
         text = (last or {}).get("description") or ""
-        if (last is None or last["created_at"] <= failed or text.startswith(FAILED)
+        if (last is None or last["created_at"] <= failed or text.startswith(FAILED) or text == RACE
                 or text == BEGIN and last["created_at"] < stamp(STUCK)):
             out.append(p["number"])
     return out

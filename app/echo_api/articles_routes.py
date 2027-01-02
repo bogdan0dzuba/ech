@@ -385,11 +385,11 @@ def _stopped_index(db: Session, client: Client, stopped: str | None) -> dict:
 
 
 def _to_dzen(db: Session, client: Client, art: Article, site) -> bool:
-    """Дзен возьмет статью лентой, когда она выйдет: то же правило, что у меток (channel_marks). Берет ли он страницы
-    под отрасли и страницы услуг, зависит от сайта (dzen_setup.takes)."""
+    """Дзен возьмет статью лентой, когда она выйдет: то же правило, что у меток (channel_marks). Страницы под
+    отрасли и страницы услуг в ленту не идут."""
     waits = site is None or site.status == "pending" and not site.maybe_posted and not site.restore_check
     return waits and art.withdrawn_at is None and art.status in ("in_review", "approved") \
-        and dzen_setup.takes(db, client)[bool(art.segment) or service_topics.is_page(db, art)]
+        and dzen_setup.accepted(db, client) and not service_topics.is_offer(db, art)
 
 
 def _card(db: Session, cur: Current, art: Article) -> dict:

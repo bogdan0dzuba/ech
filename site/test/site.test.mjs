@@ -349,6 +349,22 @@ test('главная: форма аудита по адресу сайта, FAQP
   // сообщение о заявке несет в Telegram адрес сайта и оценки: согласие говорит об этом так же, как политика
   assert.match(agree, /Адрес сайта и оценки его проверки приходят сотрудникам Оператора в Telegram, это зарубежный сервис/);
   assert.match(agree, /Написать на <a href="mailto:info@echo-ai\.tech">/);
+  // Почта: оба текста называют ее, письма с предложениями разрешает только свой документ, версии те же, что на сервере
+  assert.match(agree, /Адрес электронной почты, если я его указал: это необязательно/);
+  assert.match(agree, /для писем с советами и предложениями есть отдельное согласие/);
+  assert.match(agree, /указать номер телефона, имя в Telegram или адрес почты из заявки/);
+  const news = read(out, 'soglasie-na-pisma/index.html');
+  assert.match(news, /присылать мне на электронную почту рекламу Echo AI/);
+  assert.match(news, /Если не нажму, писем с советами и предложениями не будет/);
+  assert.match(news, /Нажать «Отписаться» в любом таком письме/);
+  assert.match(news, /полный отчет открывается и без него/);
+  assert.match(news, /<meta name="robots" content="noindex/);
+  assert.match(policy, /<a href="\/soglasie-na-pisma\/">согласие на письма<\/a>/);
+  const server = readFileSync(join(root, '..', 'app', 'echo_api', 'lead_mail.py'), 'utf8');
+  const newsVersion = news.match(/Версия от (\d{4}-\d{2}-\d{2})/)[1];
+  assert.equal(server.match(/^NEWS_VERSION = "([^"]+)"/m)[1], newsVersion);
+  assert.ok(version >= server.match(/^MAIL_SINCE = "([^"]+)"/m)[1]);
+  assert.ok(h.includes(`data-f="news" data-version="${newsVersion}"`));
   assert.match(policy, /оставить номер телефона или имя в Telegram и дать отдельное <a href="\/soglasie\/">согласие<\/a>/);
   assert.doesNotMatch(policy, /форма пока не собирает/);
   assert.match(read(out, 'politika-konfidencialnosti/index.html'), /Адрес проверенного на главной сайта и его оценки приходят нашей команде в Telegram/);
@@ -369,14 +385,15 @@ test('site.js без буквы «ё»', () => {
 
 test('с текстом согласия: страница /soglasie/ с title 50-60 и окно контакта на главной', async () => {
   const { SITE, requireForAudit } = await import('../config.mjs');
-  const { consentPage, homePage } = await import('../lib/pages.mjs');
+  const { consentPage, newsConsentPage, homePage } = await import('../lib/pages.mjs');
   const keep = [SITE.auditConsent, SITE.auditConsentVersion, SITE.auditPrivacy];
   try {
     Object.assign(SITE, { auditConsent: '', auditConsentVersion: '', auditPrivacy: '' }); // без согласия нет ни страницы, ни окна
     requireForAudit();
     assert.equal(consentPage(), null);
+    assert.equal(newsConsentPage(), null);
     assert.ok(!String(homePage([]).body).includes('id="lead"'));
-    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-28', auditPrivacy: 'абзац' });
+    Object.assign(SITE, { auditConsent: '<p>Текст согласия.</p>', auditConsentVersion: '2026-12-30', auditPrivacy: 'абзац' });
     requireForAudit();
     const p = consentPage();
     assert.equal(p.path, '/soglasie/');
@@ -391,10 +408,14 @@ test('с текстом согласия: страница /soglasie/ с title 5
     assert.match(dialog, /href="\/soglasie\/"/);
     assert.match(dialog, /Менеджер позвонит или напишет в Telegram/);
     assert.match(dialog, /<label for="lead-contact">Телефон или имя в Telegram<\/label>/);
+    assert.match(dialog, /<label for="lead-mail">Почта, если хотите получить отчет письмом<\/label>/);
+    assert.doesNotMatch(dialog.match(/<input[^>]+id="lead-mail"[^>]*>/)[0], /required/);
+    assert.match(dialog, /<input type="checkbox" data-f="news" data-version="\d{4}-\d{2}-\d{2}"> <span>Согласен получать/);
+    assert.doesNotMatch(dialog, /checked/); // согласие не бывает отмечено заранее
     assert.doesNotMatch(dialog, /\sname=/);
-    assert.match(h, /data-consent="2026-12-28"/);
-    SITE.auditConsentVersion = '2026-12-27';
-    assert.throws(() => requireForAudit(), /имя в Telegram/);
+    assert.match(h, /data-consent="2026-12-30"/);
+    SITE.auditConsentVersion = '2026-12-29';
+    assert.throws(() => requireForAudit(), /имя в Telegram и почту/);
     SITE.auditConsentVersion = '2026-12-31'; // с этой версии сервер хранит страницу заявки: текст обязан ее назвать
     assert.throws(() => requireForAudit(), /называть страницу/);
     SITE.auditConsent = '<p>Страница сайта echo-ai.tech, с которой я запустил проверку.</p>';

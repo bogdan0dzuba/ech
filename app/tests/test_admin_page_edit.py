@@ -251,7 +251,8 @@ CALLS = (("GET", "", None), ("POST", "/read", {"url": URL}),
          ("POST", "/links/auto", {"url": URL}),
          ("POST", "/links/approve", {"items": [{"id": SOME, "preview_sha": ""}]}),
          ("POST", "/%s/approve" % SOME, {"preview_sha": ""}), ("POST", "/%s/reject" % SOME, None),
-         ("POST", "/%s/rollback" % SOME, None), ("POST", "/%s/check" % SOME, None))
+         ("POST", "/%s/rollback" % SOME, None), ("POST", "/%s/check" % SOME, None),
+         ("GET", "/near", None))
 
 
 def test_staff_edits_the_page_after_one_consent_of_the_client(team, db):
@@ -282,6 +283,7 @@ def test_without_the_consent_staff_changes_nothing(team, db):
     staff, petr, base, gh, cid = team
     gh.calls.clear()
     assert staff.get(base).json()["staff"] is False
+    assert staff.get(base + "/near").json() == {"pages": [], "total": 0}  # список отобран по числам Google
     for method, path, body in CALLS[1:6]:
         assert staff.request(method, base + path, json=body, headers=H).json() == {"error": "permission_off"}, path
     turn(petr)

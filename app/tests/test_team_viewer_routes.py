@@ -57,7 +57,8 @@ def test_viewer_sees_no_weak_pages_and_no_setup_code(boss, db, gw, monkeypatch):
         assert ("code1" in who.get("/api/site/setup", headers=head).text) is open_
 
 
-@pytest.mark.parametrize("path", ["/api/site/page-watch", "/api/site/page-improve", "/api/me/deletion-request"])
+@pytest.mark.parametrize("path", ["/api/site/page-watch", "/api/site/page-improve", "/api/site/page-lift",
+                                  "/api/me/deletion-request"])
 def test_viewer_closed_reads_are_named(boss, db, gw, path):  # noqa: F811
     """Список назван явно: маршрут с числами Google, добавленный в VIEWER_GET по ошибке, обязан уронить тест."""
     pid = project(staff(boss, gw), "Клиент", "client.example")

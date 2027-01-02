@@ -59,7 +59,8 @@ def statement(db, account, since=date(2026, 11, 1), until=ON):
 
 
 def add(db, account, day, direction, amount, category=None, client=None, **over):
-    db.add(FinTransaction(account_id=account.id, occurred_on=date(2026, *day), direction=direction, amount_minor=amount,
+    db.add(FinTransaction(account_id=account.id, occurred_on=date(2026, *day) if isinstance(day, tuple) else day,
+                          direction=direction, amount_minor=amount,
                           category_id=category.id if category else None, client_id=client.id if client else None,
                           dedup_key=uuid.uuid4().hex,
                           **{"counterparty_name": "ООО Хостер", "counterparty_inn": "7707083893", "note": "СЕКРЕТ-1",

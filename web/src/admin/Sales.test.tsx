@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiRequestError } from "../api/types";
 import type { ActiveSales } from "./salesTypes";
 import { saveBlob } from "./ledgerModel";
 import { button, changed, detail, event, field, index, lead, leadAt, names, open, openCard, page, type } from "./salesFixtures";
@@ -46,6 +47,20 @@ describe("«Продажи»: список и доска", () => {
     expect(reveal).toHaveBeenCalledWith("a", leadAt);
     fireEvent.click(button("Доска"));
     expect(screen.queryByTestId("contact-value")).toBeNull();
+  });
+
+  it("почта заявки: видно, ушел ли отчет и можно ли слать предложения; адрес открывается вместе с контактом", async () => {
+    const mail = { masked: "iv***@pochta.example", report: "sent", news: "waiting" } as const;
+    const reveal = vi.fn().mockResolvedValue({ id: "a", kind: "phone", value: "+79990000000", email: "ivan@pochta.example" });
+    open({ getSales: vi.fn().mockResolvedValue(index([lead("a", { mail }), lead("b", { mail: { ...mail, masked: null, news: "on" } }), lead("c")])), revealAuditLead: reveal });
+    const [a, b] = await screen.findAllByTestId("lead-mail");
+    expect(a.textContent).toBe("Почта · iv***@pochta.example · отчет отправлен · согласие не подтверждено, предложения не слать");
+    expect(b.textContent).toContain("не расшифровалась · отчет отправлен · предложения слать можно");
+    expect(screen.getAllByTestId("lead-mail")).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("Показать контакт")[0]);
+    await screen.findByText("ivan@pochta.example");
+    fireEvent.click(screen.getByText("Скрыть"));
+    expect(screen.queryByText("ivan@pochta.example")).toBeNull();
   });
 
   it("ушли с вкладки браузера: открытый контакт закрыт, поздний ответ его не вернет", async () => {
@@ -571,6 +586,30 @@ describe("«Продажи»: заявка вручную и настройки"
     await waitFor(() => expect(getSales).toHaveBeenCalledTimes(2));
     fireEvent.click(button("← Все заявки"));
     expect(await screen.findByText("a.example")).toBeTruthy();
+  });
+});
+
+describe("«Продажи»: отписка по письму человека", () => {
+  it("отписывает почту, говорит итог словами, отказ оставляет введенное", async () => {
+    const stop = vi.fn().mockRejectedValueOnce(new ApiRequestError("bad_contact", 422))
+      .mockResolvedValueOnce({ stopped: 2, unreadable: 0 }).mockResolvedValueOnce({ stopped: 0, unreadable: 1 });
+    open({
+      getSales: vi.fn().mockResolvedValue(index([lead("a")])), stopAuditLeadMail: stop,
+      getAuditConsent: vi.fn().mockRejectedValue(new ApiRequestError("internal", 500)),
+    });
+    fireEvent.click(await screen.findByText("Настройки и отзыв согласия"));
+    fireEvent.click(screen.getByText("Отписка от писем"));
+    type("Почта человека", " a@b ");
+    fireEvent.click(button("Отписать"));
+    expect(await screen.findByText(/нужен адрес вида/)).toBeTruthy();
+    expect((screen.getByLabelText("Почта человека") as HTMLInputElement).value).toBe(" a@b ");
+    type("Почта человека", "ivan@example.ru");
+    fireEvent.click(button("Отписать"));
+    expect(await screen.findByText(/больше не придут. Заявки остались/)).toBeTruthy();
+    expect(stop).toHaveBeenLastCalledWith("ivan@example.ru");
+    type("Почта человека", "ivan@example.ru");
+    fireEvent.click(button("Отписать"));
+    expect(await screen.findByText(/не нашли, выключать нечего.*Не удалось проверить заявок: 1/)).toBeTruthy();
   });
 });
 

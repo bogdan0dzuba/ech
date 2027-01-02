@@ -38,6 +38,7 @@ const page = (path: string, title: string) => ({ url: `https://ventprom.example$
 const NO_SERVICES = { source: "none", services: [], pages: "none", why: null, prices_on: null };
 const VENT_SERVICES = {
   source: "brief", pages: "partial", why: "прочитано 40 из 52 адресов карты сайта и ссылок", prices_on: "2026-12-28",
+  abroad: { since: "2026-12-26", last: "2026-12-29", days: 4, opened_on: "2026-12-28" },
   services: [
     { name: "Вентиляция склада", page: page("/ventilyaciya-sklada/", "Вентиляция склада под ключ"), price: { value: "Вентиляция склада: от 180 000 руб.", own: true, sure: true } },
     { name: "Монтаж вентиляции", page: page("/montazh/", "Монтаж вентиляции"), price: null },

@@ -274,6 +274,27 @@
       one.appendChild(el('b', '', t.problems + ' ' + plural(t.problems, 'проблема найдена', 'проблемы найдены', 'проблем найдено')));
       rep.appendChild(one);
     }
+    // Публикации: вывод виден всем, таблицу площадок сервер отдает только после контакта.
+    var pub = d.publications;
+    if (pub && pub.title) {
+      section(rep, 'Публикации', '');
+      var said = el('div', 'arep-pub');
+      said.appendChild(el('b', '', pub.title));
+      said.appendChild(el('p', '', pub.text || ''));
+      if (full && pub.places && pub.places.length) {
+        var tb = el('table'), hr = el('tr');
+        ['Площадка', 'Сейчас за 30 дней', 'Добавим за 30 дней'].forEach(function (name) { var th = el('th', '', name); th.setAttribute('scope', 'col'); hr.appendChild(th); });
+        tb.appendChild(hr);
+        pub.places.forEach(function (x) {
+          var tr = el('tr');
+          [x.name, x.now, x.add].forEach(function (v) { tr.appendChild(el('td', '', v || '')); });
+          tb.appendChild(tr);
+        });
+        said.appendChild(tb);
+        if (pub.note) said.appendChild(el('p', '', pub.note));
+      }
+      rep.appendChild(said);
+    }
     var hiddenChecks = 0;
     if (part) {
       var groups = t.groups || {};
@@ -518,7 +539,7 @@
       if (res.status !== 200) { state.say(errText(res, state.mail), 'err'); state.done(); return; }
       applyReport(state, res.body);
       if (res.body.status === 'queued' || res.body.status === 'running') {
-        if (Date.now() - started > 150000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
+        if (Date.now() - started > 240000) { state.say('Сайт проверяется дольше обычного. Обновите страницу через минуту, отчет сохранится.', 'info'); state.done(); return; }
         setTimeout(function () { poll(state, started); }, Math.min(Math.max(+res.body.poll_after_ms || 1500, 500), 5000));
       } else { state.say('', ''); state.done(); }
     }).catch(function () { if (state === active) { state.say('Нет связи с сервером. Попробуйте позже.', 'err'); state.done(); } });
@@ -628,6 +649,8 @@
     var lmsg = lf.querySelector('.audit-msg');
     var contact = lf.querySelector('[data-f=contact]');
     var agree = lf.querySelector('[data-f=consent]');
+    var mail = lf.querySelector('[data-f=mail]');
+    var news = lf.querySelector('[data-f=news]');
     var send = lf.querySelector('[data-act=send]');
     function lsay(t, k) { lmsg.textContent = t; lmsg.className = 'audit-msg' + (k ? ' ' + k : ''); }
     dlg.addEventListener('close', function () {
@@ -643,18 +666,23 @@
       if (!st || st !== active || !acceptsLead(st, st.data)) { dlg.close(); return; }
       var lead = readContact(contact.value);
       if (!lead.value) { lsay('Введите полный номер, например +7 999 123-45-67, или имя в Telegram, например @imya.', 'err'); contact.focus(); return; }
+      var address = mail.value.trim(), wantsNews = Boolean(address && news.checked);
+      if (address && !/^[^\s@,;:<>()]+@[^\s@,;:<>()]+\.[^\s@.,;:<>()]{2,}$/.test(address)) { lsay('Проверьте адрес почты, например imya@sait.ru. Или оставьте поле пустым.', 'err'); mail.focus(); return; }
       if (!agree.checked) { lsay('Отметьте согласие на обработку персональных данных.', 'err'); agree.focus(); return; }
       send.disabled = true;
       st.submitting = true;
       invalidateRefresh(st);
       lsay('Отправляем...', '');
-      call(st.api, 'POST', auditPath(st) + '/lead', { contact: lead, consent: { version: st.form.getAttribute('data-consent') } }).then(function (res) {
+      var body = { contact: lead, consent: { version: st.form.getAttribute('data-consent') } };
+      if (address) body.mail = { address: address, news: wantsNews, news_version: wantsNews ? news.getAttribute('data-version') : null };
+      call(st.api, 'POST', auditPath(st) + '/lead', body).then(function (res) {
         st.submitting = false;
         if (st !== active) return;
         if (res.status === 404) { reportMissing(st); return; }
         if (res.status === 200 && res.body.key === st.key && fullReport(res.body)) {
           applyReport(st, res.body);
-          st.say('Заявка принята. Скачайте полный PDF. Если нужен другой способ отправки, менеджер уточнит его, когда свяжется с вами.', 'ok');
+          st.say('Заявка принята. Скачайте полный PDF. ' + (!address ? 'Если нужен другой способ отправки, менеджер уточнит его, когда свяжется с вами.' :
+            'Ссылку на него отправим и на почту.' + (wantsNews ? ' Чтобы получать советы и предложения, нажмите в письме «Подтвердить».' : '')), 'ok');
           var out = st.form.querySelector('.audit-out');
           var pdf = out.querySelector('[data-act=pdf]');
           if (pdf) pdf.focus();
@@ -673,6 +701,7 @@
           return refreshReport(st);
         }
         if (dlg._state === st && dlg.open) lsay(code === 'bad_contact' ? 'Проверьте номер или имя в Telegram.' :
+          code === 'bad_mail' ? 'Проверьте адрес почты. Или оставьте поле пустым.' :
           res.status === 429 ? 'Слишком много попыток. Попробуйте позже.' : 'Не получилось отправить. Попробуйте позже.', 'err');
       }).catch(function () {
         if (dlg._state === st && dlg.open) lsay('Нет связи с сервером. Попробуйте позже.', 'err');

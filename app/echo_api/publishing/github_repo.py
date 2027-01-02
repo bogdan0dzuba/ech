@@ -463,7 +463,7 @@ class RepoChannel:
             data = self._fmt.render(slug=item.slug, title=item.title, description=item.description,
                                     when=_day(item.published_on), html=item.body + page_call.as_html(item.call),
                                     markdown=markdown,
-                                    segment=item.segment)
+                                    segment=item.segment, service=item.service)
         except FormatError as e:
             raise Rejected("repo: " + e.code) from None
         mark = mark_for(self._secret, item.key, item.repo_round)

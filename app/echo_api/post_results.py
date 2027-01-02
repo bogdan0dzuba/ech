@@ -215,6 +215,11 @@ def collect_client(factory, client_id, yandex, budget: Budget, at: datetime | No
             row = have.get(pub.id)
             if row is not None and row.external_id != pub.external_id:
                 row = None  # пост удалили и выпустили заново: числа прежнего к нему не относятся
+            # сколько снято раньше: по одному nothing_to_do не видно, числа уже записаны или мерить еще нечего
+            counts["posts"] += 1
+            for had in ("views", "visits"):
+                if row is not None and getattr(row, had + "_state") == "ok":
+                    counts[had + "_saved"] += 1
             if pub.channel in WITH_VIEWS and _views_due(row, pub.published_at, at):
                 views.setdefault((pub.channel, pub.target or ""), {})[pub.external_id] = (pub.id, pub.published_at)
             if url and _visits_due(row, pub.published_at, _day(at)):

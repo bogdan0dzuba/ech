@@ -21,6 +21,7 @@ from echo_api import (
 )
 from echo_api.models import (
     AppUser,
+    AuditMail,
     AuditReport,
     Client,
     Connection,
@@ -45,7 +46,6 @@ CASES = {
                 {"key_enc": ("platform", "ai_gateway", f"key|{ID}|https://ai.example/v1")}),
     "bot": (bot, PlatformSecret(id=ID, base_url="https://api.telegram.org"),
             {"key_enc": ("platform", "telegram_notify", f"key|{ID}|https://api.telegram.org")}),
-    "audit": (audit_service, AuditReport(id=ID), {"contact_enc": (ID, "audit", "contact")}),
     "connections": (connections, Connection(client_id=ID, provider="google"),
                     {"access_token_enc": (ID, "google", "access"), "refresh_token_enc": (ID, "google", "refresh")}),
     "mfa": (mfa, UserTotp(user_id=ID), {"secret_enc": (ID, "totp", "secret"), "pending_enc": (ID, "totp", "secret")}),
@@ -78,6 +78,25 @@ class Rows:
 
     def rollback(self):
         self.done.append("rollback")
+
+
+def test_leads_and_their_mail_are_both_rewrapped(db, monkeypatch):
+    """Заявка держит два шифра в двух таблицах: контакт и почту."""
+    keys(monkeypatch, OLD)
+    report, item = uuid.uuid4(), uuid.uuid4()
+    db.add(AuditReport(id=report, key_sha256="a" * 64, host="a.ru", url="https://a.ru", status="done",
+                       contact_kind="phone", contact_enc=crypto.encrypt("+7", report, "audit", "contact"),
+                       consent_version="2026-12-30", lead_at=now(), lead_status="new"))
+    db.flush()
+    db.add(AuditMail(id=item, report_id=report, state="sent",
+                     email_enc=crypto.encrypt("a@b.ru", item, "audit", "email")))
+    db.commit()
+    keys(monkeypatch, NEW, OLD)
+    assert audit_service.rewrap_all(db) == (2, 0) and audit_service.rewrap_all(db) == (0, 0)
+    keys(monkeypatch, NEW)
+    db.expire_all()
+    assert crypto.decrypt(db.get(AuditMail, item).email_enc, item, "audit", "email") == "a@b.ru"
+    assert crypto.decrypt(db.get(AuditReport, report).contact_enc, report, "audit", "contact") == "+7"
 
 
 def keys(monkeypatch, current, previous=None):

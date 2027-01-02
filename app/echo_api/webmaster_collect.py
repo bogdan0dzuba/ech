@@ -703,6 +703,8 @@ class ClientRun:
                 if named == (None, None):  # пусто за все окна: так и пишем про первое из них
                     named = period if got_rows["rows"] else (begin, end)
                 self._split(split.LAST, named, got_rows["rows"])
+                if asked_qa:
+                    self._split_days(got_rows, started.date())
                 self._split_months(started.date())
 
     def _split(self, span: str, period: tuple, rows: list) -> None:
@@ -711,6 +713,14 @@ class ClientRun:
         try:
             with self.factory() as db:
                 numbers, reason = split.measure(db, self.client_id, rows)
+                if span != split.LAST:
+                    if not numbers:  # месяца Яндекс не дал: складываем из накопленных дней
+                        summed = split.month_of_days(db, self.client_id, self.host_id, *period)
+                        if summed is not None:
+                            (period, numbers), reason = summed, "ok"
+                    if split.keep_part(db, self.client_id, span, self.host_id, numbers):
+                        self.counts["split_kept"] += 1
+                        return
             with self.factory() as db:
                 outcome = wq._writable(db, self.client_id, self._issued) or split.put_yandex(
                     db, self.client_id, span, self.host_id, period, numbers, reason)
@@ -718,6 +728,23 @@ class ClientRun:
             self.counts["split_" + outcome] += 1
         except Exception as e:  # noqa: BLE001 - текст ошибки мог бы назвать запрос: только ее класс
             log.error("Вебмастер, запросы по названию: ошибка %s", type(e).__name__)
+            self.counts["split_failed"] += 1
+
+    def _split_days(self, got: dict, today: date) -> None:
+        """Дни мониторинга запросов: из них складывается месяц, за который Яндекс запросов не дает."""
+        try:
+            with self.factory() as db:
+                days, mark = split.daily(db, self.client_id, got, today)
+            if not days:
+                return
+            with self.factory() as db:
+                refused = wq._writable(db, self.client_id, self._issued)
+                if refused is None:
+                    split.put_days(db, self.client_id, self.host_id, days, mark, today)
+                db.commit()
+            self.counts["split_days" if refused is None else "split_" + refused] += 1
+        except Exception as e:  # noqa: BLE001 - как в _split: только класс ошибки
+            log.error("Вебмастер, запросы по дням: ошибка %s", type(e).__name__)
             self.counts["split_failed"] += 1
 
     def _split_months(self, today: date) -> None:
@@ -869,10 +896,14 @@ class ClientRun:
                 if blocked not in (None, "permission_missing"):  # без права на запись списки прочитать можно
                     self.counts["sitemap_" + blocked] += 1
                     return
-            if self._known(found.url):
+            known, listed = self._known(found.url)
+            if known:
                 with self.factory() as db:
+                    refused = db.get(WmSync, self.client_id).submit_status not in (None, "ok", "known")
                     sm.finish(db, self.client_id, "known", found.digest)
                     db.commit()
+                if refused:  # отказы до этого и после него не подряд (client_asks)
+                    self._journal("webmaster.sitemap_known", {}, found.digest[:12])
                 return
             with self.factory() as db:  # пока читали списки, доступ могли отозвать: проверяем прямо перед записью
                 blocked = self._blocked(db)
@@ -884,7 +915,7 @@ class ClientRun:
                 if not sm.claim(db, self.client_id, at):
                     self.counts["sitemap_daily_limit"] += 1
                     return
-            self._submit(found, why)
+            self._submit(found, why, listed)
 
     def _blocked(self, db: Session) -> str | None:
         """Почему сейчас нельзя писать в Вебмастер клиента (хвост счетчика sitemap_*); None: можно."""
@@ -899,17 +930,20 @@ class ClientRun:
             return "connection_changed"
         return None if sm.may_send(conn) else "permission_missing"
 
-    def _known(self, url: str) -> bool:
-        """Знает ли Вебмастер эту карту (чтение списков, в аккаунте клиента ничего не меняется). Сбой чтения списка не
-        ответ «нет»: он виден счетчиком, карта отправляется как раньше. 429 и отвергнутый токен останавливают клиента,
+    def _known(self, url: str) -> tuple[bool, bool]:
+        """(Вебмастер знает карту, оба списка прочитаны). Чтение списков в аккаунте клиента ничего не меняет.
+        Сбой чтения списка не ответ «нет»: он виден счетчиком, карта отправляется как раньше.
+        429 и отвергнутый токен останавливают клиента,
         состояние отправки и суточный предел при этом не трогаются: мы ничего не отправляли."""
+        complete = True
         for tail, name in (("user-added-sitemaps", "added"), ("sitemaps", "found")):
             self.budget.check()
             try:
                 if self.api.webmaster_sitemap_listed(self.token(), self.host_id, tail, url):
                     self.counts["sitemap_known_" + name] += 1
-                    return True
+                    return True, True
             except ApiError as e:
+                complete = False
                 code = self._refusal(e)
                 self.counts["sitemap_list_" + code] += 1
                 self._reply("sitemap_list", e)
@@ -918,7 +952,7 @@ class ClientRun:
                 if code in ("rate_limited", "token_rejected"):
                     self._stop = code
                     raise Stop(self._stop) from None
-        return False
+        return False, complete
 
     @staticmethod
     def _refusal(e: ApiError) -> str:
@@ -927,7 +961,7 @@ class ClientRun:
             return "error"
         return CODE_MAP.get(e.code, "error")
 
-    def _submit(self, found: sm.Sitemap, why: str) -> None:
+    def _submit(self, found: sm.Sitemap, why: str, listed: bool) -> None:
         status, wait = "ok", None
         try:
             self.api.webmaster_submit_sitemap(self.token(), self.host_id, found.url)
@@ -939,7 +973,10 @@ class ClientRun:
         with self.factory() as db:
             sm.finish(db, self.client_id, status, found.digest, self.clock())
             db.commit()
-        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count},
+        # robots и listed читает client_asks: просить ли клиента вписать карту в robots.txt
+        self._journal("webmaster.sitemap_submit", {"result": status, "reason": why, "urls": found.count,
+                                                   "robots": found.in_robots, "listed": False if listed else None,
+                                                   "map": sm.map_key(self.host_id, found.url)},
                       found.digest[:12])
         self.counts["sitemap_submit_" + status] += 1
         if status == "rate_limited":

@@ -22,7 +22,8 @@ export function splitText(system: keyof typeof SYSTEM, p: SearchSplitPart): stri
     brand === null ? "по названию компании числа нет" : `по названию компании ${brand === 0 ? "ни одного" : fmtValue(brand)}`,
   ].join(", ");
   const rest = brand === null || other === null || total === null ? 0 : total - brand - other;
-  return `${known}.${rest > 0 ? ` Еще ${passes(rest)}: ${SYSTEM[system]} не показал, по каким запросам.` : ""}`;
+  const days = p.partial ? " Это часть месяца: за остальные дни Яндекс запросов не прислал." : "";
+  return `${known}.${days}${rest > 0 ? ` Еще ${passes(rest)}: ${SYSTEM[system]} не показал, по каким запросам.` : ""}`;
 }
 
 /** Рост только за счет тех, кто и так знал компанию: результатом статей его не называем. */

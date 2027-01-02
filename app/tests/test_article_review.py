@@ -979,6 +979,16 @@ def test_old_metrika_snapshot_does_not_confirm_yandex_silence(db, full, monkeypa
     assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
 
 
+def test_metrika_verdict_is_not_replaced_by_yandex(db, full, monkeypatch):  # noqa: F811
+    """Метрика главнее: группу «ниже среднего» по Метрике Яндекс не поднимает, хотя из него открывают чаще всех."""
+    pids = yandex_groups(db, full, monkeypatch, ("alfa", 40, 1), ("beta", 40, 9))
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
+    put_days(db, full, "metrika", END, END, (100, None), {pids["alfa"][0]: (60, None), pids["beta"][0]: (12, None)})
+    seen, got = group_verdicts(db, full)
+    assert seen == {st.topic_key("alfa"): "visits", st.topic_key("beta"): "below"}
+    assert all("Метрика" in c["reason"] for c in got["clusters"].values())
+
+
 def test_disconnected_yandex_does_not_judge(db, full, monkeypatch):  # noqa: F811
     yandex_groups(db, full, monkeypatch, ("alfa", 40, 2))
     assert len(group_verdicts(db, full)[0]) == 1

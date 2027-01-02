@@ -31,7 +31,7 @@ from urllib.parse import quote, urlsplit
 
 from . import live_page
 from .github_repo import MOVED, GitHubClient, _Limited, _Transport
-from .repo_format import DIR_PART, FORBIDDEN_DIRS, KEY_RE, MAX_DIR_PARTS, FormatError, RepoFormat
+from .repo_format import DIR_PART, FORBIDDEN_DIRS, KEY_RE, MAX_DIR_PARTS, OFFER_FIELDS, FormatError, RepoFormat
 
 SAMPLES = 3
 MAX_WORKFLOWS = 10
@@ -832,7 +832,7 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     out.evidence["samples"] = len(samples)
     if names and not samples:
         out.warnings.append("no_frontmatter")
-    missing = sorted({k for ours, k in fmt.fields if ours != "segment" and any(k not in fm for fm in samples)}
+    missing = sorted({k for ours, k in fmt.fields if ours not in OFFER_FIELDS and any(k not in fm for fm in samples)}
                      | {k for k, _ in fmt.static if any(k not in fm for fm in samples)})
     if missing:
         # статьи сайта пишут шапку иначе, чем сказано в договоре: сборщик может не увидеть наши поля

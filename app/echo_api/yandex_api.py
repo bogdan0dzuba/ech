@@ -901,6 +901,21 @@ class YandexApi:
         enabled = pub.get("enabled") if isinstance(pub, dict) else None
         return {"tz": tz, "publisher": enabled if isinstance(enabled, bool) else None}
 
+    def metrika_reading_on(self, token, counter_id, date_from, date_to):
+        """Отдает ли счетчик контентную аналитику (Issue #2193): самый простой отчет, адрес материала и просмотры, без
+        фильтра и сортировки. False: Метрика отвечает 400 и на него. На живых счетчиках 01.01.2027: 200 там, где
+        аналитика собирается, 400 invalid_parameter там, где материалов у нее нет. Другой отказ поднимается."""
+        params = {"ids": _positive_id(counter_id), "dimensions": METRIKA_READING_DIMENSION,
+                  "metrics": "ym:s:publisherviews", "date1": date_from.isoformat(), "date2": date_to.isoformat(),
+                  "accuracy": "full", "limit": 1}
+        try:
+            self._metrika_read(token, METRIKA_STAT + "?" + urllib.parse.urlencode(params))
+        except ApiError as e:
+            if e.code == "bad_response" and e.detail == "http_bad_request":
+                return False
+            raise
+        return True
+
     def metrika_reading(self, token, counter_id, metrics, date_from, date_to, host, offset=1):
         """Чтение материалов из контентной аналитики Метрики за date_from..date_to (Issue #858): GET /stat/v1/data с
         единственной группировкой METRIKA_READING_DIMENSION (адрес материала), показателями из METRIKA_READING_METRICS
@@ -935,35 +950,37 @@ class YandexApi:
         try:
             raw, total = data["data"], data.get("total_rows")
             if not isinstance(raw, list) or len(raw) > METRIKA_LANDING_LIMIT:
-                raise TypeError("data")
+                raise ValueError("data")
             if isinstance(total, bool) or not isinstance(total, int) or not 0 <= total <= 10**9:
-                raise TypeError("total_rows")
+                raise ValueError("total_rows")
             query = data.get("query")
             got = query.get("metrics") if isinstance(query, dict) else None
             if got is not None and ([str(m).lower() for m in got] != [m.lower() for m in metrics]):
-                raise ValueError("metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
+                raise ValueError("other_metrics")  # Метрика вернула другой состав или порядок: столбцы нельзя читать
             rows, seen = [], set()
             for r in raw:
                 dims = r["dimensions"]
                 if not isinstance(dims, list) or len(dims) != 1 or not isinstance(dims[0], dict):
-                    raise TypeError("dimensions")
+                    raise ValueError("dimensions")
                 url = dims[0].get("name") or dims[0].get("id")
                 if url is not None and not isinstance(url, str):
-                    raise TypeError("url")
+                    raise ValueError("url")
                 values = r["metrics"]
                 if not isinstance(values, list) or len(values) != len(metrics):
-                    raise ValueError("metrics")
+                    raise ValueError("columns")
                 for v in values:
                     if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)
                                           or (isinstance(v, float) and not math.isfinite(v))
                                           or not 0 <= v <= METRIKA_MAX_VALUE):
-                        raise ValueError("metric")
+                        raise ValueError("number")
                 if url in seen:
                     raise ValueError("duplicate")
                 seen.add(url)
                 rows.append((None if url is None else url[:METRIKA_URL_MAX], list(values)))
-        except (KeyError, TypeError, ValueError, AttributeError):
-            raise ApiError("bad_response") from None
+        except ValueError as e:  # ValueError здесь только свой, с названием причины (Issue #2193)
+            raise ApiError("bad_response", detail="shape_%s" % e) from None
+        except (KeyError, TypeError, AttributeError):
+            raise ApiError("bad_response", detail="shape") from None
         return {"rows": rows, "total_rows": total, "rounded": data.get("total_rows_rounded") is True,
                 "sampled": data.get("sampled") is True}
 
@@ -1301,7 +1318,8 @@ class YandexApi:
 
         Дни запроса складываются: показы и клики суммой, позиция средняя по дням, взвешенная показами (дни без позиции
         не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
-        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries: listed это число
+        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries, и у строки
+        еще days, {день: (показы, клики)}: из дней складывается месяц (search_split.put_days). listed это число
         разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
         это первый и последний день, которые прислал Яндекс (None, если дней нет). partial: разных запросов прочитано
         не столько, сколько назвал Яндекс (предел страниц, повторы, нет count), лучшие могли не попасть. Ни одной
@@ -1317,7 +1335,8 @@ class YandexApi:
             weight = sum(d["impressions"] for d in placed)
             rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
                          "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
-                         if weight else None})
+                         if weight else None,
+                         "days": {day[:10]: (d["impressions"], d["clicks"]) for day, d in days.items()}})
         if not rows and (got["bad"] or not got["complete"]):
             raise ApiError("bad_response")
         rows.sort(key=lambda row: (-row["shows"], row["query"]))

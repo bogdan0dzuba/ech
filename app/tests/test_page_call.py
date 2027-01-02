@@ -327,6 +327,17 @@ def test_wordpress_signs_only_when_dzen_will_not_see_it(feed, reply, kept):
     assert "<!-- echo-dzen: %s -->" % ZEN in raw and raw.index("<p>Текст</p>") < raw.index("echo-dzen")
 
 
+def test_wordpress_keeps_an_offer_out_of_dzen():
+    """Плагин вырезает все между комментариями, записи без текста в ленте нет (test_wp_dzen.py)."""
+    wp = FakeWordPress()
+    make(wp).publish(replace(payload(), call=OURS, offer=True))
+    [post] = wp.posts
+    raw = post["content"]["raw"]
+    assert "<p>Текст</p>" in raw and "Закажите замер" in raw
+    left = re.sub("<!-- echo-podpis -->.*?<!-- /echo-podpis -->", "", raw, flags=re.S)
+    assert re.fullmatch("<!-- ref:.{24} -->", left)
+
+
 def test_article_without_signatures_asks_nothing_and_is_the_same(db):
     wp = Plugin("down")
     make(wp).publish(replace(payload(), feed=True))

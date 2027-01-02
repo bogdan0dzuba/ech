@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizePageEdit } from "../api/client";
-import { demoEdit, demoPageEdit } from "../api/mockPageEdit";
+import { demoEdit, demoPageEdit, demoPageLift } from "../api/mockPageEdit";
 import { ApiRequestError, type Api, type Me, type PageEditItem, type PageEditState } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import { PageEditPanel } from "./PageEdit";
@@ -19,6 +19,7 @@ const many = (n: number) => Array.from({ length: n }, (_, i) => link(i + 1));
 function show(first: PageEditState, over: Record<string, unknown> = {}, batch: LinkBatchRequest | null = null, role = "owner") {
   const api = {
     me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: "client", admin_sections: [], connections: [], site: null }) as unknown as Me),
+    getPageLift: vi.fn(async () => demoPageLift({ pages: [], items: [] })),
     getPageEdit: vi.fn(async () => first),
     autoPageLink: vi.fn(async () => first),
     approvePageLinks: vi.fn(async () => demoPageEdit({ edits: [link(1, { status: "opening", can_approve: false, can_reject: false }), link(2, { status: "queued", can_approve: false })] })),
@@ -45,6 +46,30 @@ describe("Общий список ссылок", () => {
     expect(await screen.findByText(/ждет очереди: 1/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Убрать из очереди" }));
     await waitFor(() => expect(api.actPageEdit).toHaveBeenCalledWith("l2", "reject"));
+  });
+
+  it("страниц больше десяти: следующее нажатие берет следующие", async () => {
+    const pages = Array.from({ length: 12 }, (_, i) => ({ url: `https://example.ru/blog/p${i}/`, title: null }));
+    const autoPageLink = vi.fn(async (_url: string) => demoPageEdit({ edits: many(1) }));
+    show(demoPageEdit({ edits: [] }), { autoPageLink, getPageLift: vi.fn(async () => demoPageLift({ total: 12, pages, items: [] })) });
+    fireEvent.click(await screen.findByRole("button", { name: "Подобрать ссылки (10)" }));
+    expect((await screen.findByRole("button", { name: "Подбираем, список ниже" }) as HTMLButtonElement).disabled).toBe(true);
+    for (let i = 0; i < 11; i += 1) await tick(3300);
+    fireEvent.click(await screen.findByRole("button", { name: "Подобрать следующие (2)" }));
+    for (let i = 0; i < 3; i += 1) await tick(3300);
+    expect(autoPageLink.mock.calls.map(([x]) => x)).toEqual(pages.map((p) => p.url));
+    expect((await screen.findByRole("button", { name: "Подобрали, список ниже" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("попросили, пока идет прежний подбор: берем следом, а не теряем", async () => {
+    const u = (n: number) => `https://example.ru/blog/t${n}/`;
+    const autoPageLink = vi.fn(async (_url: string) => demoPageEdit({ edits: many(1) }));
+    const { again } = show(demoPageEdit({ edits: [] }), { autoPageLink }, { urls: [u(1), u(2)], n: 1 });
+    await screen.findByText(/Подбираем места для ссылок/);
+    again({ urls: [u(3)], n: 2 });
+    again({ urls: [u(4)], n: 3 });
+    for (let i = 0; i < 6; i += 1) await tick(3300);
+    expect(autoPageLink.mock.calls.map(([x]) => x)).toEqual([u(1), u(2), u(3), u(4)]);
   });
 
   it("подбирает по одной с паузой, занятый сервер ждет, неудачные страницы называет", async () => {

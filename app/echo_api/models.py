@@ -1510,6 +1510,34 @@ class PageImprove(Base):
     next_at: Mapped[datetime | None] = _ts(nullable=True)  # раньше этого времени шаг не повторяем
 
 
+class PageLift(Base):
+    """Ссылка, поставленная на страницу с мест 11-30, и что она дала (Issue #2054, echo_api.page_lift, миграция 0199).
+    Строка на правку и поисковик. base: место, показы и клики за 28 дней до ссылки и места страниц сравнения; after: то
+    же после нее; result пуст, пока ждем чисел. Строки Google удаляются при его отключении (page_watch_gate.forget)."""
+
+    __tablename__ = "page_lift"
+    __table_args__ = (
+        ForeignKeyConstraint(["edit_id", "client_id"], ["page_edit.id", "page_edit.client_id"], ondelete="CASCADE",
+                             name="fk_page_lift_edit"),
+        CheckConstraint("engine IN ('google', 'yandex')", name="ck_page_lift_engine"),
+        CheckConstraint("result IS NULL OR result IN ('better', 'worse', 'same', 'unknown')",
+                        name="ck_page_lift_result"),
+        CheckConstraint("(result IS NULL) = (ended_at IS NULL)", name="ck_page_lift_ended"),
+        Index("ix_page_lift_client", "client_id"),
+    )
+    edit_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    engine: Mapped[str] = mapped_column(String(8), primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    url: Mapped[str] = mapped_column(String(500))  # страница, на которую ведет ссылка
+    placed_at: Mapped[datetime] = _ts()
+    base: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    after: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    result: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    ended_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 MERGE_ITEM_STATUSES = ("proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired",
                        "stale", "failed", "closed")
 MERGE_BATCH_STATUSES = ("opening", "open", "merged", "verified", "stale", "failed", "closed", "diverged")
@@ -1812,7 +1840,8 @@ class SiteSpeedRun(Base):
     все замеры с провалившимися аудитами Lighthouse и полевыми данными.
 
     status ok: числа из ответа PSI; нет числа в ответе = NULL («нет данных», не ноль). status error: замер не
-    удался, error это код из site_health.ERROR_CODES, чисел и аудитов нет. field: полевые данные из loadingExperience
+    удался, error это код из site_health.ERROR_CODES или pagespeed_collect.UNREACHABLE (страница не открылась у самого
+    Google), чисел и аудитов нет. field: полевые данные из loadingExperience
     ответа (отдельный API CrUX не вызывается), NULL = у адреса полевых данных нет. audits: список провалившихся
     аудитов Lighthouse (id, title, score, savings_ms, savings_bytes, severity critical, warning или info). Сырой ответ
     PSI не хранится (как у других источников), только разобранные поля. Токенов и ключа здесь нет."""
@@ -1907,7 +1936,8 @@ class WmQuery(Base):
 class SearchSplit(Base):
     """Сколько показов и переходов из поиска пришло по названию компании, а сколько по остальным запросам (Issue #2055,
     миграция 0196): строка на клиента, систему и период. span: last28 (последнее окно 28 дней, заменяется каждым сбором)
-    или календарный месяц ГГГГ-ММ (для месячного отчета; собранный месяц не меняется). Только четыре числа: текстов
+    календарный месяц ГГГГ-ММ (для месячного отчета; собранный целиком не меняется) или день Яндекса ГГГГММДД (из дней
+    складывается месяц, за который Яндекс запросов не дал). Только четыре числа: текстов
     запросов здесь нет. Google делит запросы сам, Яндекс считает echo_api.search_split по названию клиента и домену.
     status no_data: система ответила, но разделить нечего (причина в reason), это не ноль; число None: неизвестно.
     Стирается при отключении своей системы, при слиянии аккаунтов (DROP) и с клиентом (каскад)."""
@@ -3174,6 +3204,27 @@ class AuditReport(Base):
     is_test: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
+class AuditMail(Base):
+    """Почта в заявке диагностики (echo_api.lead_mail): необязательная, живет и удаляется вместе с заявкой. Адрес
+    зашифрован. news_version: версия текста, по которому человек согласился на советы и предложения; согласие
+    действует после confirmed_at (кнопка по ссылке из письма) и до stopped_at."""
+
+    __tablename__ = "audit_mail"
+    __table_args__ = (
+        CheckConstraint("state IN ('unknown', 'sent', 'failed', 'limited')", name="ck_audit_mail_state"),
+        CheckConstraint("news_version IS NOT NULL OR (confirmed_at IS NULL AND stopped_at IS NULL)",
+                        name="ck_audit_mail_news"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit_report.id", ondelete="CASCADE"), unique=True)
+    email_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    state: Mapped[str] = mapped_column(String(8))  # что стало с письмом, в котором отчет
+    news_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    confirmed_at: Mapped[datetime | None] = _ts(nullable=True)
+    stopped_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+
+
 class AuditHit(Base):
     """Счетчик обращений для лимитов открытого адреса аудита. subject = HMAC адреса посетителя (не сам адрес) или
     домен. Строки старше суток удаляются при очередном запросе."""
@@ -4262,7 +4313,9 @@ class PageCheck(Base):
     сайта, к которому относится память. run_error: почему прошлый проход прочитал не все. trouble: карты сайта нет или
     сайт молчит (причиной становится со второго прохода подряд). total, checked: адресов в карте и страниц с ответом в
     прошлом проходе. cursor: докуда дошел круг по карте. bad: плохие страницы [{url, code, at, known, sure}], не
-    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать."""
+    больше page_check.MAX_BAD на причину: at последняя попытка, known когда поломку видели, sure можно сообщать.
+    blog_host: блог клиента на поддомене, ссылку на который искали на главной (NULL: блога нет); blog_linked: нашли ли
+    ее (NULL: не знаем). Миграция 0200."""
 
     __tablename__ = "page_check"
     __table_args__ = (
@@ -4277,6 +4330,8 @@ class PageCheck(Base):
     checked: Mapped[int] = mapped_column(Integer)
     cursor: Mapped[str | None] = mapped_column(String(16), nullable=True)
     bad: Mapped[list] = mapped_column(JSONB)
+    blog_host: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    blog_linked: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class PageWatchPage(Base):

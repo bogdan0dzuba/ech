@@ -6,7 +6,8 @@ Telegram читаем с открытой страницы `t.me/s/<имя>`, В
 Наружу идут только записи, которые набрали в HIT раз больше и выше: ссылка, дата, числа, первая строка и начало
 текста без людей, ников и адресов (labels.py). Просмотры копятся первые дни, записи моложе READY дней не считаем.
 
-Реклама, розыгрыши, репосты и закрепленные записи ВКонтакте набирают по другим причинам: темой они не становятся.
+Реклама, розыгрыши, репосты, купленные показы и закрепленные записи ВКонтакте набирают по другим причинам: темой они
+не становятся.
 В базу ничего не пишем, тексты на сервере не остаются. В счетчиках только числа: их печатает публичный журнал.
 """
 import json
@@ -34,8 +35,11 @@ RUN_SOURCES = 60  # каналов за запуск, как в scripts/niche_re
 WINDOW, READY = 90, 2  # дней: старше не показывает, что смотрят сейчас; моложе просмотры еще копятся
 MIN_POSTS = 10  # по меньшему числу записей обычную не узнать
 HIT, MIN_VIEWS = 2, 500  # в крошечном канале и десятикратный рост ни о чем не говорит
+BOUGHT = 15  # в Telegram ленты рекомендаций нет: во столько раз запись поднимают купленные показы, а не тема
 TOP_SOURCE, TOP = 6, 40  # записей от канала и от клиента: один удачливый канал не должен занять весь список
 TITLE, REST = 160, 240  # знаков первой строки и начала остального текста
+SPARE = 100  # столько знаков за обрезом видит поиск людей: на границе остались бы фамилия без имени и часть телефона
+EDGE = 5  # слов у края запаса не показываем: он тоже делит имя и телефон, а метки короче имен подтягивают его к показу
 TEXT = 5000  # дальше запись не читаем: у ВКонтакте бывает и 16 тысяч знаков
 TG_PAGES, VK_PAGES = 6, 2  # на странице Telegram около 20 записей, у ВКонтакте 100
 SOURCE_BUDGET, RUN_BUDGET = 40.0, 900.0  # секунд на канал и на запуск
@@ -49,10 +53,11 @@ _PAID = re.compile(r"\berid\b|рекламодател|на правах рек�
 _CONTEST = re.compile(r"розыгрыш|разыгр|гивэвей|\bgiveaway\b|\bвыиграй"
                       r"|\b(?:наш|услови|итог|участ|победител|объявля)\w*\s+(?:\w+\s+){0,2}"
                       r"конкурс(?:а|е|у|ы|ом|ов)?\b", re.I)
-# разметка ВКонтакте: [id1|Имя] и @id1 (Имя) это страница человека, [club1|Название] и [https://a.ru|текст] ссылки
-_PERSON = re.compile(r"\[id\d+\|[^\[\]\n]{0,300}\]|[@*]?\bid\d+\b(?:[ \t]*\([^()\n]{1,100}\))?")
+# разметка ВКонтакте: [id1|Имя], [id1:bp-1_2|Имя] и @id1 (Имя) это страница человека,
+# [club1|Название] и [https://a.ru|текст] ссылки
+_PERSON = re.compile(r"\[id\d+[^|\[\]\n]{0,60}\|[^\[\]\n]{0,300}\]|[@*]?\bid\d+\b(?:[ \t]*\([^()\n]{1,100}\))?")
 _LINKED = re.compile(r"\[[^\[\]|\n]{1,300}\|([^\[\]\n]{0,300})\]")
-_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<!\w)@\w+|\b[\w.-]+\.(?:рф|сайт|онлайн|москва)\b\S*"
+_ADDRESS = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+|(?<!\w)@\w+(?:\.\w+)*|\b[\w.-]+\.(?:рф|сайт|онлайн|москва)\b\S*"
                       r"|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?!js\b)[a-z]{2,24}\b\S*", re.I)
 _ITEM = re.compile(r"^[ \t]*(?:[-–—•▪◾▫✅✔➡👉🔹🔸📌*]|\d{1,2}[.)])", re.M)
 _WORD = re.compile(r"[а-яёa-z]{3}", re.I)
@@ -193,10 +198,14 @@ def read_telegram(name: str, since: date, fetch: Callable[[str], str], until: fl
 # ---------- ВКонтакте ----------
 
 def _vk_post(raw: dict) -> Post:
+    """Запись стены. Номер или просмотры не числа: ValueError, канал получает no_data, остальные идут дальше."""
+    views = (raw.get("views") or {}).get("count")
+    if type(raw["id"]) is not int or raw["id"] <= 0 or views is not None and (type(views) is not int or views < 0):
+        raise ValueError("странная запись")
     text = str(raw.get("text") or "")
     kinds = {x["type"] for x in raw.get("attachments") or ()}
     return Post(raw["id"], datetime.fromtimestamp(raw["date"], UTC).astimezone(MSK).date(),
-                (raw.get("views") or {}).get("count"), text[:TEXT],
+                views, text[:TEXT],
                 frozenset(kinds & {"photo", "video", "poll"}), bool(raw.get("copy_history")),
                 bool(raw.get("marked_as_ads") or _PAID.search(text)))
 
@@ -269,6 +278,13 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rpartition(" ")[0].rstrip(" ,.:;–—-") + "…"
 
 
+def _shown(raw: str, hidden: str, limit: int) -> str:
+    """Начало скрытого текста. Текст длиннее запаса: слова у края запаса не показываем."""
+    if len(raw) > limit + SPARE:
+        hidden = " ".join(hidden.split(" ")[:-EDGE]) + "…"
+    return _cut(hidden, limit)
+
+
 def said(text: str) -> tuple[str, str] | None:
     """Первая строка и начало остального без людей, адресов и ников. None: слов нет или человека скрыть не удалось."""
     clean = _ADDRESS.sub(" ", _LINKED.sub(r"\1", _PERSON.sub(" ", text)))
@@ -278,12 +294,14 @@ def said(text: str) -> tuple[str, str] | None:
     lines = [x for x in (" ".join(line.split()) for line in clean.splitlines()) if _WORD.search(x)]
     if not lines:
         return None
+    first, other = lines[0], " ".join(lines[1:])
     try:  # одним текстом: имя в конце первой строки, а фамилия в начале второй
-        hidden = labels.Labels().hide(_cut(lines[0], TITLE) + "\n" + _cut(" ".join(lines[1:]), REST), keep=frozenset())
+        hidden = labels.Labels().hide(_cut(first, TITLE + SPARE) + "\n" + _cut(other, REST + SPARE), keep=frozenset())
     except labels.Leak:
         return None
     title, _, rest = hidden.partition("\n")
-    return _cut(title, TITLE), _cut(rest, REST)  # еще раз: метка бывает длиннее имени
+    title = _shown(first, title, TITLE)
+    return (title, _shown(other, rest, REST)) if _WORD.search(title) else None  # строка из одного слова длиннее предела
 
 
 def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str, date], Source],
@@ -295,6 +313,10 @@ def client(sources: list[tuple[str, str]], today: date, read: Callable[[str, str
     for platform, name in sources:
         source = read(platform, name, today - timedelta(days=WINDOW))
         usual, fair, hits = compared(source.posts, today)
+        bought = {p.id for p in hits if platform == "telegram" and (p.views or 0) > BOUGHT * usual}
+        if bought:
+            counts["bought"] += len(bought)
+            fair, hits = ([p for p in some if p.id not in bought] for some in (fair, hits))
         status = "few" if source.status == "ok" and not usual else source.status
         counts["read_" + status] += 1
         seen.append({"platform": platform, "name": name, "status": status, "posts": len(fair), "median": int(usual),

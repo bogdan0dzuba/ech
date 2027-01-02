@@ -3,14 +3,15 @@
 платных запросов здесь нет, читаются уже записанные ответы (`echo_api.ai_insights`).
 
 Клиенту эти маршруты недоступны. `sources`, `gaps` и `services` (услуги клиента, их страницы и цены на его сайте,
-`echo_api.service_pages`) читает экран сотрудника «Где появиться» (docs/ADMIN.md, 2д).
+`echo_api.service_pages`; там же `abroad`: не закрыт ли сайт для зарубежных адресов, `echo_api.foreign_access`) читает
+экран сотрудника «Где появиться» (docs/ADMIN.md, 2д).
 Режим `live` (по умолчанию) это настоящие замеры; `fake` это поддельные проверки, в ответе `demo: true`.
 """
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from echo_api import ai_insights as ins
-from echo_api import service_pages
+from echo_api import foreign_access, service_pages
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.route_tools import client_id_or_none, reply
@@ -43,9 +44,13 @@ def sources(client_id: str, mode: str = MODE, days: int | None = DAYS, admin: Ad
     return _run(db, client_id, ins.sources, mode=mode, days=days)
 
 
+def _services(db: Session, client_id) -> dict:
+    return {**service_pages.view(db, client_id), "abroad": foreign_access.view(db, client_id)}
+
+
 @router.get("/{client_id}/ai-insights/services")
 def services(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    return _run(db, client_id, service_pages.view)
+    return _run(db, client_id, _services)
 
 
 @router.get("/{client_id}/ai-insights/order")

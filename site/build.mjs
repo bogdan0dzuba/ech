@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { SITE, requireForAudit } from './config.mjs';
 import { html } from './lib/html.mjs';
 import { layout, abs } from './lib/layout.mjs';
-import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
+import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, newsConsentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
 import { industriesPage } from './lib/industries.mjs';
 import { landing } from './lib/industry/landing.mjs';
@@ -40,7 +40,7 @@ for (const p of services) p.body = html`${p.body}${serviceExtra(p, services, pos
 const industriesIndex = industriesPage(industries);
 
 const also = readAlso(posts);
-const pages = [homePage(posts, services), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i], servicesOfPost(p.slug, services))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts, services), casePage(), blogIndexPage(posts), ...posts.map((p, i) => postPage(p, also[i], servicesOfPost(p.slug, services))), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), industriesIndex, ...textPages, privacyPage(), consentPage(), newsConsentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {
@@ -75,8 +75,8 @@ const urls = pages.filter((p) => !p.noindex).map((p) => {
 });
 writeFileSync(join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 
-// Лента полных статей для Дзена; закрытый от поиска сайт ее не отдает
-const dzen = SITE.indexable && dzenFile(posts);
+// Лента полных статей для Дзена, без страниц услуг и отраслей; закрытый от поиска сайт ее не отдает
+const dzen = SITE.indexable && dzenFile(posts.filter((p) => !p.offer));
 if (dzen) writeFileSync(join(out, 'dzen.xml'), dzen);
 
 writeFileSync(join(out, 'robots.txt'), `User-agent: *\nAllow: /\n\n# Роботам нейросетей читать публичные страницы можно.\nUser-agent: GPTBot\nAllow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: ChatGPT-User\nAllow: /\nUser-agent: PerplexityBot\nAllow: /\nUser-agent: YandexAdditional\nAllow: /\n${SITE.indexable ? `Sitemap: ${abs('/sitemap.xml')}\n` : '# Индексация закрыта (SITE_INDEX=0), карта сайта не указана\n'}`);

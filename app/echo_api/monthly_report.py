@@ -299,9 +299,11 @@ def part_articles(ctx: wr.Ctx, google: bool) -> dict:
 
 
 def part_ai_answers(ctx: wr.Ctx) -> dict:
-    """Замеры ответов нейросетей, законченные в этом месяце. Замера не было: пустой список, а не ноль упоминаний."""
+    """Замеры ответов нейросетей, законченные в этом месяце. Замера не было: пустой список, а не ноль упоминаний.
+    enabled: включен ли замер у клиента в день сборки, чтобы экран не путал «не включен» с «в этом месяце не было»."""
     systems = ai_results.of_period(ctx.db, ctx.client_id, ctx.week, ctx.end)
-    return {"status": "ok" if any(s["named"] is not None for s in systems) else "no_data", "body": {"systems": systems}}
+    return {"status": "ok" if any(s["named"] is not None for s in systems) else "no_data",
+            "body": {"systems": systems, "enabled": ai_results.running(ctx.db, ctx.client_id)}}
 
 
 def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:

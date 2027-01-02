@@ -98,6 +98,7 @@ from echo_api import (
     company_profile_service,
     job_health,
     lead_goals,
+    page_lift,
     page_watch,
     page_watch_gate,
     repo_access,
@@ -136,6 +137,7 @@ from echo_api.models import (
     MonthlyReportPart,
     PageCheck,
     PageImprove,
+    PageLift,
     PageTrial,
     PageWatch,
     PageWatchDay,
@@ -472,10 +474,26 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["baseline"] = _baseline(db, client.id)
     out["google_data"] = _google_data(db, client.id, google)
     out["page_watch"] = _page_watch(db, client, site)
+    out["page_lift"] = _page_lift(db, client)
     out["recrawl"] = _recrawl(db, client.id)
     if client.internal and out["internal"] == OPEN_SITE:
         out["yandex_pages"] = _yandex_pages(db, client.id, site)
     return out
+
+
+def _page_lift(db: Session, client: Client) -> str | None:
+    """Страницы с мест 11-30 (Issue #2054): есть ли кого поднимать и чем кончились ссылки. Журнал открытый: у внешнего
+    клиента не пишем ничего."""
+    if not client.internal:
+        return None
+    try:
+        got = page_lift.summary(db, client.id)
+    except Exception as exc:  # noqa: BLE001 - строка необязательна; наружу только имя класса
+        db.rollback()
+        return "failed (%s)" % _code(type(exc).__name__.lower())
+    yes = {k: "yes" if got[k] else "no" for k in ("yandex", "google", "reach")}
+    return "yandex=%(yandex)s google=%(google)s reach=%(reach)s " % yes + "results=" + (
+        ",".join("%s:%s" % (k, _rows(n)) for k, n in sorted(got["results"].items())) or "no")
 
 
 def _recrawl(db: Session, client_id) -> dict | None:
@@ -703,6 +721,7 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
                 count(PageWatchPage), count(PageWatchDay), count(PageTrial),
                 count(SearchProblem, SearchProblem.engine == "google"),
+                count(PageLift, PageLift.engine == "google"),
                 # улучшение страниц: строка остается, стираются числа и итог
                 count(PageImprove, or_(PageImprove.base.is_not(None), PageImprove.after.is_not(None),
                                        PageImprove.result.is_not(None))),
@@ -957,10 +976,14 @@ def _search_split(db: Session, client_id) -> str:
     from echo_api import search_split as split
     every = db.scalars(select(SearchSplit).where(SearchSplit.client_id == client_id)
                        .order_by(SearchSplit.system.desc(), SearchSplit.span.desc())).all()
+    days = sum(len(r.span) == split.DAY_LEN for r in every)
+    every = [r for r in every if len(r.span) != split.DAY_LEN]
     recent = sorted({r.span for r in every if r.span != split.LAST})[-2:]  # все месяцы за три года в строку не влезут
     rows = [r for r in every if r.span == split.LAST or r.span in recent]
-    return " ".join("%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
-                                  _code(r.reason or r.status)) for r in rows) or "-"
+    out = ["%s.%s=%s" % (_code(r.system), "last28" if r.span == split.LAST else _date(r.span + "-01")[:7],
+                         "part" if r.status == "ok" and r.span != split.LAST and not split.whole_month(r)
+                         else _code(r.reason or r.status)) for r in rows]
+    return " ".join(out + ["yandex.days=%d" % days] * bool(days)) or "-"
 
 
 def _month_report(db: Session, client_id) -> dict:
@@ -1142,6 +1165,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append("  page watch: state=%s run=%s status=%s why=%s google=%s yandex=%s site=%s check=%s "
                          "check_why=%s" % (pw["state"], pw["run"], pw["status"], pw["why"], pw["google"], pw["yandex"],
                                            pw["site"], pw["check"], pw["check_why"]))
+        if v.get("page_lift"):
+            lines.append("  page lift: " + v["page_lift"])
         rec = v.get("recrawl")
         if rec is not None:  # просьбы Яндексу обойти страницу (Issue #2053): сколько принято и сколько из них в поиске
             lines.append("  yandex recrawl: accepted=%d in_search=%d refused=%d last=%s at=%s" % (

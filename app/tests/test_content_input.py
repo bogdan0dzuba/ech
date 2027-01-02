@@ -411,6 +411,26 @@ def test_dzen_client_gets_long_post_mark(full, db):
     assert item_of(run(db))["files"]["site-pages.tsv"] == gen.HOLD_MARK + "\n" + plain
 
 
+def test_month_cap_mark_follows_the_cap_of_import(full, db):
+    """Автор ставит даты в пределах потолка месяца: канал и ручная выгрузка называют то же число, что у импорта."""
+    first = item_of(run(db))
+    client = db.get(Client, full[1])
+    db.add(Client(name="Другой", slug="other-ru", strategy_month_override=7,
+                  strategy_month_override_reason="чужой потолок", strategy_month_override_at=now()))
+    for cap in (30, 12):
+        client.strategy_month_override, client.strategy_month_override_reason = cap, "тест потолка"
+        client.strategy_month_override_at, client.strategy_month_override_legacy = now(), False
+        db.commit()
+        pages = item_of(run(db, manifest_of(first)))["files"]["site-pages.tsv"]
+        assert pages.split("\n").count(gen.MONTH_CAP_MARK + str(cap)) == 1 and pages.count(gen.MONTH_CAP_MARK) == 1
+        boss, url = full[0], "/api/admin/clients/%s/generation-input" % full[1]
+        view = boss.get(url).json()
+        r = boss.post(url, json={"ymyl": {}, "plan_sha": view["plan_sha"]}, headers=H)
+        by_hand = zipfile.ZipFile(io.BytesIO(r.content)).read("content/shop-ru/site-pages.tsv").decode("utf-8")
+        assert gen.MONTH_CAP_MARK + str(cap) in by_hand.split("\n")
+    assert gen.MONTH_CAP_MARK not in gen.site_pages_tsv([("https://a.ru/", "А", "А")], frozenset())  # потолка нет
+
+
 def test_link_trial_mark_names_no_pages(full, db):
     """Идет проверка ссылок: автор ссылается только на главную. Адреса групп это данные Google, в файл они не идут."""
     first = item_of(run(db))

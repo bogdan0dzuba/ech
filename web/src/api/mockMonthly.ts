@@ -100,6 +100,7 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
       ai_answers: {
         status: first ? "no_data" : "ok",
         body: {
+          enabled: !first,
           systems: first ? [] : [
             { system: "alice", kind: "search", measured_on: "2027-01-18", named: 4, answered: 15, total: 15, note: null },
             { system: "chatgpt", kind: "search", measured_on: "2027-01-18", named: 0, answered: 14, total: 15, note: null },
@@ -165,7 +166,7 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
       notes_google: { status: "no_data", body: { notes: [] } },
     },
     search_split: first ? {} : {
-      yandex: { status: "ok", reason: null, from: "2027-01-01", to: "2027-01-31", brand_clicks: 98, other_clicks: 290, total_clicks: 412, brand_growth_only: false },
+      yandex: { status: "ok", reason: null, from: "2027-01-01", to: "2027-01-31", brand_clicks: 98, other_clicks: 290, total_clicks: 412, brand_growth_only: false, partial: false },
       google: google ? { status: "no_data", reason: "few_data", from: "2027-01-01", to: "2027-01-31" } : null,
     },
   });

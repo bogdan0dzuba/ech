@@ -7,7 +7,7 @@ import { SearchSplitLines, SearchSplitNow } from "./SearchSplitLines";
 import { GROWTH_NOTE, splitText } from "./searchSplitModel";
 
 const part = (over: Partial<SearchSplitPart> = {}): SearchSplitPart => ({
-  status: "ok", reason: null, period: { from: "2027-01-04", to: "2027-01-31" }, brand_clicks: 12, other_clicks: 40, total_clicks: 60, brand_growth_only: false, ...over,
+  status: "ok", reason: null, period: { from: "2027-01-04", to: "2027-01-31" }, brand_clicks: 12, other_clicks: 40, total_clicks: 60, brand_growth_only: false, partial: false, ...over,
 });
 const row = (key: string) => document.querySelector(`[data-split="${key}"]`)?.textContent ?? null;
 afterEach(cleanup);
@@ -26,6 +26,11 @@ describe("Искали услугу или вашу компанию", () => {
     for (const reason of ["few_data", "no_name", "no_title", "empty", "что-то новое", null]) {
       expect(splitText("google", part({ status: "no_data", reason, brand_clicks: null, other_clicks: null }))).not.toMatch(/\d/);
     }
+  });
+
+  it("часть месяца названа частью", () => {
+    expect(splitText("yandex", part({ total_clicks: null, partial: true }))).toBe("по запросам об услугах 40 переходов, по названию компании 12. Это часть месяца: за остальные дни Яндекс запросов не прислал.");
+    expect(normalizeSearchSplit({ yandex: { status: "ok", partial: true } }).yandex?.partial).toBe(true);
   });
 
   it("Яндекс и Google отдельно, рост по названию компании назван, даты общие", () => {
@@ -62,7 +67,7 @@ describe("Искали услугу или вашу компанию", () => {
   it("незнакомый ответ сервера: пусто, а не ошибка", () => {
     expect(normalizeSearchSplit(null)).toEqual({ yandex: null, google: null });
     expect(normalizeSearchSplit({ yandex: { status: "странно" }, google: { status: "ok", brand_clicks: "7", other_clicks: 3 } })).toEqual({
-      yandex: null, google: { status: "ok", reason: null, period: null, brand_clicks: null, other_clicks: 3, total_clicks: null, brand_growth_only: false },
+      yandex: null, google: { status: "ok", reason: null, period: null, brand_clicks: null, other_clicks: 3, total_clicks: null, brand_growth_only: false, partial: false },
     });
   });
 });

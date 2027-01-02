@@ -10,6 +10,7 @@ import { NOT_READY, Problems } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
 import { ConnectLink, useSeatText } from "../ConnectLink";
 import { ImprovedPages } from "./ImprovedPages";
+import { LiftedPages } from "./LiftedPages";
 
 const DONE: Record<PageTaskKind, string> = {
   title: "обновили заголовок и описание",
@@ -180,6 +181,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
         </>
       )}
       <ImprovedPages />
+      <LiftedPages />
       {active > 0 && !off && <p className="small">Сейчас улучшаем страниц: {fmtValue(active)}.</p>}
       {asked && <PageEditOffer state={permission} onState={setPermission} />}
       {allowed && (

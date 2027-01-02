@@ -4,10 +4,11 @@
   python3 scripts/review_queue.py                                    очередь и сколько приемщиков нужно сейчас (только чтение)
   python3 scripts/review_queue.py --take сломай --session session_…  взять самый старый свободный PR (комментарий-заявка в PR)
   … --take сломай --session session_… --wait 9                       если свободных нет, ждать появления до 9 минут
+  python3 scripts/review_queue.py --checks 1234 --wait 9             дождаться конца обязательных проверок взятого PR (только чтение)
 
 Порядок работы: docs/COORDINATION.md, раздел 3. Роли и уровень считает review_gate.py, те же ворота, что ставят «Приемка»;
-сама очередь ничего не принимает и не сливает. Предлагается только готовый PR (REVIEW-TIERS, У1): без конфликта, отказа и с
-зелеными обязательными проверками. Легкий и средний уровень принимает одна сессия, поэтому такой PR стоит в «документы».
+сама очередь ничего не принимает и не сливает. Предлагается только готовый PR (REVIEW-TIERS, У1): без конфликта и отказа. Сначала
+PR с зелеными обязательными проверками, а когда таких нет, PR, где они еще идут и ни одна не упала. Легкий и средний уровень принимает одна сессия, поэтому такой PR стоит в «документы».
 Заявка живет CLAIM_MINUTES минут, пока не сменился head и роль не ответила.
 """
 from __future__ import annotations
@@ -119,6 +120,8 @@ class Item:
     unfinished: dict[str, set[str]] = field(default_factory=dict)  # кто ответил INCOMPLETE на этом head: дальше другая сессия
     by_role: dict[str, set[str]] = field(default_factory=dict)  # кто какую роль уже смотрел в этом PR
     author: str = ""  # почему ход за автором
+    stopped: list[str] = field(default_factory=list)  # что упало или отменено на head: незаконченные проверки сами не позеленеют
+    running: bool = False  # приемщик нужен, а проверки еще идут: такой PR предлагается после зеленых
     waits: str = ""  # что ждет PR кроме приемщика: проверки или ворота при набранных ролях
     comments: set[int] = field(default_factory=set)
     error: str = ""
@@ -159,15 +162,19 @@ def required(api) -> tuple[str, ...]:
     return tuple(n for n in snapshot.required_checks(api, "main") or () if n != gate.CHECK_NAME) or REQUIRED
 
 
-def checks_left(api, sha: str) -> tuple[list[str], list[str]]:
-    """Обязательные проверки head: (красные, еще не пройденные)."""
+def checks_left(api, sha: str) -> tuple[list[str], list[str], list[str], bool]:
+    """Обязательные проверки head: (красные, еще не пройденные), затем по всем заданиям: (упавшие и отмененные, идет ли что-то).
+    Незаконченных нет: упавшее не важно, слияние держат только обязательные. Смотрим все: `backend` появляется в GitHub только
+    после своих частей, а часть падает раньше него."""
     last: dict[str, dict] = {}
     for c in snapshot.head_checks(api, sha):  # повтор на том же head отменяет прежний итог, как и в правилах GitHub
         if c["source"] == "check_run" and (c["name"] not in last or c["id"] > last[c["name"]]["id"]):
             last[c["name"]] = c
     states = {n: last[n]["state"] if n in last else None for n in required(api)}
     red = [n for n, s in states.items() if s in RED]
-    return red, [n for n, s in states.items() if n not in red and s not in PASSED]
+    left = [n for n, s in states.items() if s not in PASSED | RED]
+    stopped = [n for n, c in last.items() if c["state"] in RED | {"cancelled"}] if left else []
+    return red, left, stopped, any(c["state"] not in PASSED | RED | {"cancelled"} for c in last.values())
 
 
 def read_item(api, number: int, now: dt.datetime) -> Item:
@@ -198,9 +205,11 @@ def read_item(api, number: int, now: dt.datetime) -> Item:
     elif pr.get("mergeable") is False:
         item.author = "конфликт с main"
     else:
-        red, left = checks_left(api, item.head)
+        red, left, item.stopped, running = checks_left(api, item.head)
         if red:
             item.author = "красные проверки: " + ", ".join(red)
+        elif left and running and not item.stopped and item.need:
+            item.running = True
         elif left:
             item.waits = "проверки: " + ", ".join(left)
         elif not item.need and (res := calc.evaluate()).state != "success":
@@ -241,6 +250,7 @@ def render(items: list[Item], now: dt.datetime) -> str:
         for i in mine:
             claim = i.claims.get(role)
             state = "взял %s в %s UTC" % (claim.session, claim.time.strftime("%H:%M")) if claim else "свободен"
+            state += ", проверки идут" if i.running else ""
             lines.append("  #%d %d мин, уровень «%s», %s: %s" % (
                 i.number, (now - i.since).total_seconds() // 60, i.level, state, i.title[:70]))
     ours = [i for i in items if i.author and i.author != "черновик"]
@@ -270,8 +280,9 @@ def allowed(item: Item, role: str, session: str) -> bool:
 
 
 def order_for(item: Item, role: str, session: str) -> tuple:
-    """Сначала PR, которые эта сессия уже смотрела в этой роли (дельта короче полного чтения), затем самые старые."""
-    return (session.lower() not in item.by_role.get(role, set()), item.since, item.number)
+    """Сначала PR с зелеными проверками. Среди равных: те, что эта сессия уже смотрела в этой роли (дельта короче полного
+    чтения), затем самые старые."""
+    return (item.running, session.lower() not in item.by_role.get(role, set()), item.since, item.number)
 
 
 def post_claim(api, number: int, body: str) -> int:
@@ -281,9 +292,9 @@ def post_claim(api, number: int, body: str) -> int:
 
 def take(api, items: list[Item], role: str, session: str, now) -> Item | None:
     """Заявка и сверка: из двух одновременных действует та, чей комментарий раньше, опоздавший берет следующий PR."""
-    for item in items:  # повтор команды не занимает второй PR, пока первый не отвечен
+    for item in items:  # повтор команды не занимает второй PR, пока первый не отвечен и ход не за автором
         held = item.claims.get(role)
-        if held and held.session.lower() == session.lower() and role in item.need and not item.author and not item.waits:
+        if held and held.session.lower() == session.lower() and role in item.need and not item.author and not item.stopped:
             return item
     for item in sorted((i for i in items if allowed(i, role, session)), key=lambda i: order_for(i, role, session)):
         cid = post_claim(api, item.number, "Беру приемку | head %s | роль: «%s»\nsession=%s\n\n---\n"
@@ -297,17 +308,29 @@ def take(api, items: list[Item], role: str, session: str, now) -> Item | None:
         else:
             if cid not in fresh.comments:
                 raise gate.ApiError("заявка в #%d записана, но не видна: повторите команду" % item.number)
-        if role in fresh.need and role in fresh.claims and fresh.claims[role].cid == cid and not fresh.author and not fresh.waits:
+        if role in fresh.need and role in fresh.claims and fresh.claims[role].cid == cid and not fresh.author and not fresh.stopped:
             return fresh
     return None
 
 
+def checks_line(api, number: int) -> tuple[str, bool]:
+    """Итог обязательных проверок head словами и ждать ли дальше."""
+    head = api.get("/repos/%s/pulls/%d" % (api.repo, number))["head"]["sha"].lower()
+    red, left, stopped, _ = checks_left(api, head)
+    text = "красные: " + ", ".join(red) if red else "не закончены: " + ", ".join(left) if left else "зеленые"
+    if stopped:
+        text += "; уже упало или отменено: " + ", ".join(stopped)
+    return "#%d head %s, обязательные проверки %s" % (number, head, text), bool(left) and not stopped
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--take", choices=gate.ROLES, help="взять самый старый свободный PR в этой роли")
+    what = parser.add_mutually_exclusive_group()
+    what.add_argument("--take", choices=gate.ROLES, help="взять самый старый свободный PR в этой роли")
+    what.add_argument("--checks", type=int, metavar="PR", help="чем закончились обязательные проверки взятого PR")
     parser.add_argument("--session", help="номер сессии приемщика, session_…")
     parser.add_argument("--wait", type=int, default=0, metavar="МИНУТ", choices=range(WAIT_MAX + 1),
-                        help="с --take: ждать свободный PR, не больше %d минут" % WAIT_MAX)
+                        help="с --take ждать свободный PR, с --checks конца проверок, не больше %d минут" % WAIT_MAX)
     parser.add_argument("--not-full", action="store_true", help="не брать полный уровень: его принимает только Opus high")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY") or snapshot.DEFAULT_REPO)
     args = parser.parse_args(argv)
@@ -319,9 +342,21 @@ def main(argv=None) -> int:
     def now() -> dt.datetime:
         return dt.datetime.now(dt.timezone.utc)
     until = time.monotonic() + args.wait * 60
+    seen = ""  # head, с которого начали ждать проверки
     while True:
         got, failed = None, ""
         try:
+            if args.checks:
+                line, more = checks_line(api, args.checks)
+                head = line.split()[2].rstrip(",")
+                seen = seen or head
+                if more and head == seen and time.monotonic() + WAIT_STEP <= until:
+                    time.sleep(WAIT_STEP)
+                    continue
+                print(line)
+                if head != seen:
+                    print("Во время ожидания head сменился (был %s): прочитай новые коммиты, на старый head APPROVED не публикуй." % seen)
+                return 0
             items = read_queue(api, now())
             memory.save(complete=True)
             if not args.take:
@@ -348,6 +383,9 @@ def main(argv=None) -> int:
     if got.level == "средний" and got.need == ["документы"] and not got.by_role:
         print("Средний уровень: одна приемка на обе роли, вердикт с ролью «документы»+«сломай» (REVIEW-TIERS §1а)")
     print("Взят #%d, роль «%s», уровень «%s», head %s\n%s" % (got.number, args.take, got.level, got.head, got.title))
+    if got.running or got.waits:
+        print("Проверки еще идут. Читай и испытывай сейчас, а APPROVED публикуй только после зеленых, кроме текстовых страниц раздела 1в (REVIEW-TIERS, У1):\n"
+              "python3 scripts/review_queue.py --checks %d --wait %d" % (got.number, WAIT_MAX))
     return 0
 
 

@@ -5,6 +5,8 @@
 #   status                   состояние: служба, копии, миграции, имена переменных (значения секретов не печатаются)
 #   api-install SHA          виртуальное окружение из wheelhouse релиза, только wheel с проверкой хэшей, без сети
 #   migrate SHA              свежая копия, проверка хранилища и восстановления, затем alembic upgrade head от пользователя echo; на базе новее кода (откат через миграцию) отказ до копии
+#   rollback-check SHA       можно ли вернуть релиз SHA на нынешнюю базу (Issue #2049, только чтение, без общей блокировки): api=on | off, schema=head | newer и строки migration=ФАЙЛ, которых релиз не знает; добавляющие ли они, решает ops/deploy-recover.sh; отказ, если нет окружения python или ревизия базы не определена
+#   live-checks ok|red НОМЕР SHA  итог живых проверок релиза SHA и номер запуска Actions (Issue #2048); если релиз уже не текущий, не пишется: красный итог сторож echo-watch отправляет команде
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и миграции: база старше кода отказ, новее кода после отката предупреждение)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
@@ -53,6 +55,7 @@ BACKUP=$ROOT/bin/echo-backup
 BKDIR=/var/backups/echo
 DRILL_LOCK=/run/echo/echo-drill-all.lock
 WATCH_LAST=/var/lib/echo-watch/last-pass   # пишет ops/echo-watch
+LIVE_CHECKS=/var/lib/echo-watch/live-checks   # «ok|red номер_запуска», читает ops/echo-watch
 FLAG=/var/lib/echo/api-enabled
 UNIT_DIR=/etc/systemd/system
 SYSUPDATE_INPROGRESS=/var/lib/echo-sysupdate/inprogress   # ставит echo-sysupdate на время обновления, которое еще может откатиться
@@ -337,10 +340,22 @@ case "${1:-}" in
     [[ $# -eq 1 ]] || die "лишние аргументы"
     rc=0; site_live_gc || rc=$?
     exit "$rc" ;;
+  live-checks)
+    # без SHA зовет deploy.yml до решения 2221 с дополнением: его запуск мог начаться раньше доставки этого файла
+    [[ ( $# -eq 3 || ( $# -eq 4 && "$4" =~ ^[0-9a-f]{40}$ ) ) && "$2" =~ ^(ok|red)$ && "$3" =~ ^[0-9]{1,20}$ ]] || die "нужны итог ok или red, номер запуска и SHA релиза"
+    # поздний итог прежнего выката: на сервере уже другой релиз. Номера запусков тут не судья: ручной выкат ждет проверок дольше
+    if [[ $# -eq 4 && "$4" != "$(current_release)" ]]; then log "live-checks: итог запуска $3 не записан, релиз $4 уже не текущий"; exit 0; fi
+    install -d -m 0700 -o root -g root "${LIVE_CHECKS%/*}"
+    printf '%s %s\n' "$2" "$3" > "$LIVE_CHECKS.tmp" && mv -T -- "$LIVE_CHECKS.tmp" "$LIVE_CHECKS" || die "итог живых проверок не записан"
+    log "live-checks: $2, запуск $3"; exit 0 ;;
 esac
 install -d -m 0700 -o root -g root /run/echo   # каталог только root: чужой пользователь не подложит файл блокировки
 exec 8>/run/echo/echo-ctl.lock
-flock -w 900 8 || die "другая команда echo-ctl еще выполняется"
+# откат не ждет долгих команд (импорт статей): проверка только читает, а выключение таймера публикатора им не мешает
+case "${1:-}" in
+  rollback-check|publisher-disable) ;;
+  *) flock -w 900 8 || die "другая команда echo-ctl еще выполняется" ;;
+esac
 
 check_sha() { [[ "${1:-}" =~ ^[0-9a-f]{40}$ ]] || die "неверный идентификатор релиза"; }
 release_api() {  # печатает каталог api релиза после проверок
@@ -784,6 +799,40 @@ schema_gate() {  # schema_gate VENV_ID APIDIR РЕЛИЗ allow|refuse: верн�
   esac
 }
 
+migrations_of() {  # migrations_of SHA: имена файлов миграций релиза по порядку
+  find "$ROOT/releases/$1/api/migrations/versions" -maxdepth 1 -type f -name '*.py' -printf '%f\n' | sort
+}
+rollback_api() { if [[ -f $FLAG ]]; then echo "api=on"; else echo "api=off"; fi; }   # должен ли API ответить после отката
+rollback_check() {  # rollback_check SHA: подходит ли релизу нынешняя база (Issue #2049). Ничего не меняет
+  local sha=$1 api vid cur state r a v known="" names n
+  api=$(release_api "$sha") || exit 1
+  vid=$(lock_id "$api") || exit 1
+  [[ -x $VENVS/$vid/bin/python ]] || die "rollback-check: окружения python релиза $sha на сервере уже нет"
+  # Схема проверяется и при остановленном API: после отката его включат на той же базе
+  state=$(schema_state "$vid" "$api") || state=unknown
+  case "$state" in
+    head) rollback_api; echo "schema=head"; return 0 ;;
+    newer\ *) ;;
+    behind) die "rollback-check: база старше релиза $sha: откат невозможен" ;;
+    *) die "rollback-check: ревизия базы не определена (база недоступна или сбой alembic, подробности в журнале сервера)" ;;
+  esac
+  # Какие миграции применены после этого релиза, знает релиз, у которого база на вершине. Обычно это текущий, а после
+  # сбоя выката следующий за ним: базу он уже обновил, а сам не поднялся
+  cur=$(current_release)
+  for r in "$cur" $(find "$ROOT/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | cut -d' ' -f2 | grep -xE '[0-9a-f]{40}' | grep -vx "${cur:-нет}"); do
+    [[ "$r" != "$sha" && -n "$r" ]] || continue
+    a=$(release_api "$r" 2>/dev/null) && v=$(lock_id "$a") && [[ -x $VENVS/$v/bin/python ]] || continue
+    if [[ "$(schema_state "$v" "$a")" == head ]]; then known=$r; break; fi
+  done
+  [[ -n "$known" ]] || die "rollback-check: ни один релиз на сервере не знает ревизию базы ${state#newer }: откат невозможен"
+  names=$(comm -13 <(migrations_of "$sha") <(migrations_of "$known")) || die "rollback-check: списки миграций не прочитаны"
+  [[ -n "$names" ]] || die "rollback-check: база новее релиза $sha, а новых миграций не видно: откат невозможен"
+  while read -r n; do
+    [[ "$n" =~ ^[0-9]{4}_[a-z0-9_]{1,80}\.py$ ]] || die "rollback-check: неожиданное имя файла миграции"
+  done <<< "$names"
+  rollback_api; echo "schema=newer"
+  sed 's/^/migration=/' <<< "$names"
+}
 site_py() {  # site_py КОМАНДА: python -m echo_api.site_blog КОМАНДА кодом текущего релиза; stdin из $sl_work/in, stdout в $sl_work/out; печатает код
   local cur api vid rc=0
   cur=$(current_release)
@@ -1741,6 +1790,15 @@ case "$cmd" in
     else echo "last-pass: нет"; fi
     # выключен намеренно (systemctl disable): молчание тогда не сбой
     echo "timer: $(systemctl is-enabled echo-watch.timer 2>/dev/null | grep -xE 'enabled|disabled' || echo нет)"
+    # Пороги роста (Issue #2050, docs/BACKUP.md, «Запас сервера»): только числа
+    echo "== запас"
+    room=$(timeout 60 runuser -u postgres -- psql -X -qAt -F ' ' -d echo -c "SELECT pg_database_size('echo') / 1048576,
+      (SELECT coalesce(sum(pg_total_relation_size(c.oid)), 0)::bigint / 1048576 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind = 'r' AND n.nspname = 'public' AND c.relname IN ('article_media', 'draft_picture')),
+      (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend'), current_setting('max_connections')" 2>/dev/null || true)
+    if [[ "$room" =~ ^([0-9]{1,9})\ ([0-9]{1,9})\ ([0-9]{1,5})\ ([0-9]{1,5})$ ]]; then
+      printf 'db-mb: %s\npictures-mb: %s\nconnections: %s\nconnections-max: %s\n' "${BASH_REMATCH[@]:1:4}"
+    else echo "db-mb: нет"; fi
     echo "== релиз и окружение python"
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
@@ -1768,17 +1826,20 @@ case "$cmd" in
     # Проверка: приложение импортируется. Код релиза выполняется только от пользователя echo и без секретов, не от root.
     imp=$(runuser -u echo -- env -i PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 "$VENVS/$vid/bin/python" -I -c "import sys; sys.path.insert(0, '$api'); import echo_api.main" 2>&1) \
       || { printf '%s\n' "$imp" | tail -5 >&2; die "приложение релиза не импортируется"; }
-    # Служба сама выбирает окружение по requirements.lock текущего релиза (echo-api.service). Не удаляем окружения
-    # текущего и предыдущего релиза и только что собранное; остальные старше четырех штук.
+    # Служба сама выбирает окружение по requirements.lock текущего релиза (echo-api.service). Не удаляем только что собранное
+    # и окружения всех лежащих релизов: на любой из них можно откатиться (Issue #2049). Остальные старше четырех штук.
     keep=" $vid "
-    for r in "$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")" "$(cat "$ROOT/previous" 2>/dev/null || true)"; do
-      if [[ "$r" =~ ^[0-9a-f]{40}$ && -f $ROOT/releases/$r/api/requirements.lock ]]; then keep+="$(lock_id "$ROOT/releases/$r/api") "; fi
+    for r in "$ROOT"/releases/*/api; do
+      if [[ "$r" =~ /[0-9a-f]{40}/api$ && -f $r/requirements.lock ]]; then keep+="$(lock_id "$r") "; fi
     done
     ls -1dt "$VENVS"/*/ 2>/dev/null | tail -n +5 | while read -r d; do
       d=${d%/}; b=$(basename "$d")
       if [[ "$b" =~ ^[0-9a-f]{40}$ && "$keep" != *" $b "* ]]; then rm -rf -- "$d"; fi
     done
     log "api-install $sha: окружение $vid готово" ;;
+  rollback-check)
+    [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
+    rollback_check "$2" ;;
   api-start)
     [[ $# -eq 2 ]] || die "нужен идентификатор релиза"
     sha=$2; api=$(release_api "$sha"); vid=$(lock_id "$api")
@@ -2180,5 +2241,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | niche-reach | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | token-health-last | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | upkeep-status | upkeep-check | upkeep-run | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | rollback-check SHA | live-checks ok|red НОМЕР SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | niche-reach | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | weekly-rebuild НОМЕР НЕДЕЛЯ ПРИЧИНА КТО | client-delete ШАГ КЛИЕНТ ЗАЯВКА КТО | ai-launch ШАГ САЙТ КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | token-health-last | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

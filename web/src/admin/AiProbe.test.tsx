@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -204,5 +204,61 @@ describe("вопросы клиента", () => {
     await userEvent.type(r.getByRole("textbox", { name: "Вопрос 1" }), " Коротко.");
     await userEvent.click(r.getByRole("button", { name: "Сохранить" }));
     expect(setAiPanelQuestion).toHaveBeenCalledWith("b", "g01", "Как выбрать исполнителя? Коротко.");
+  });
+
+  it("добавить вопрос: вид выбирает человек, до добавления утвердить нельзя, отказ текст не теряет", async () => {
+    const good = { ...DRAFT, brands: ["Бета"], problems: [] };
+    const more = { ...good, questions: [...good.questions, { key: "x01", kind: "branded" as const, text: "Стоит ли обращаться в Бету?" }] };
+    const addAiPanelQuestion = vi.fn().mockRejectedValueOnce(new ApiRequestError("too_many_questions", 422)).mockResolvedValue({ draft: more, approved: null });
+    open({ getAiPanel: vi.fn().mockResolvedValue({ draft: good, approved: null }), addAiPanelQuestion });
+    const r = await unfold("Бета");
+    await userEvent.click(await r.findByRole("button", { name: "Добавить вопрос" }));
+    const add = () => r.getByRole("button", { name: "Добавить" }) as HTMLButtonElement;
+    expect(add().disabled).toBe(true);
+    expect((r.getByRole("button", { name: "Утвердить вопросы" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((r.getByRole("button", { name: "Изменить вопрос 1" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(r.getByRole("textbox", { name: "Новый вопрос" }), " Стоит ли обращаться в Бету? ");
+    await userEvent.click(r.getByLabelText(/^О компании/));
+    await userEvent.click(add());
+    expect(await r.findByText(/уже 30 вопросов/)).toBeTruthy();
+    expect((r.getByRole("textbox", { name: "Новый вопрос" }) as HTMLTextAreaElement).value).toBe(" Стоит ли обращаться в Бету? ");
+    await userEvent.click(add());
+    expect(await r.findByText("Стоит ли обращаться в Бету?")).toBeTruthy();
+    expect(addAiPanelQuestion).toHaveBeenLastCalledWith("b", "Стоит ли обращаться в Бету?", "branded");
+    expect(r.queryByRole("textbox", { name: "Новый вопрос" })).toBeNull();
+  });
+
+  it("сохраненное не стирает набранное рядом: названия и новый вопрос", async () => {
+    const good = { ...DRAFT, brands: ["Бета"], problems: [] };
+    const next = vi.fn().mockResolvedValue({ draft: good, approved: null });
+    open({ getAiPanel: next, addAiPanelQuestion: next, setAiPanelBrands: next });
+    const r = await unfold("Бета");
+    const names = async () => (await r.findByLabelText("Как называют компанию")) as HTMLTextAreaElement;
+    await userEvent.type(await names(), " плюс");
+    await userEvent.click(r.getByRole("button", { name: "Добавить вопрос" }));
+    await userEvent.type(r.getByRole("textbox", { name: "Новый вопрос" }), "Где купить диван?");
+    await userEvent.click(r.getByRole("button", { name: "Добавить" }));
+    await waitFor(() => expect(r.queryByRole("textbox", { name: "Новый вопрос" })).toBeNull());
+    expect((await names()).value).toBe("Бета плюс");
+    await userEvent.click(r.getByRole("button", { name: "Добавить вопрос" }));
+    await userEvent.type(r.getByRole("textbox", { name: "Новый вопрос" }), "Как выбрать?");
+    await userEvent.click(r.getByRole("button", { name: "Сохранить названия" }));
+    await waitFor(() => expect(r.queryByRole("button", { name: "Сохранить названия" })).toBeNull());
+    expect((r.getByRole("textbox", { name: "Новый вопрос" }) as HTMLTextAreaElement).value).toBe("Как выбрать?");
+  });
+
+  it("вопрос о нише можно убрать, только когда их больше 15; в утвержденном списке добавить нельзя", async () => {
+    const list = (n: number): AiPanelDraft => ({ ...DRAFT, brands: ["Бета"], problems: [], questions: Array.from({ length: n }, (_, i) => ({ key: `g${i}`, kind: "general" as const, text: `Вопрос о выборе номер ${i}` })) });
+    for (const [n, can] of [[15, 0], [16, 16]] as const) {
+      open({ getAiPanel: vi.fn().mockResolvedValue({ draft: list(n), approved: null }) });
+      const r = await unfold("Бета");
+      await r.findByRole("button", { name: "Изменить вопрос 1" });
+      expect(r.queryAllByRole("button", { name: /^Убрать вопрос/ }).length).toBe(can);
+      cleanup();
+    }
+    open({ getAiPanel: vi.fn().mockResolvedValue({ draft: null, approved: list(15) }) });
+    const r = await unfold("Бета");
+    await r.findByRole("button", { name: "Изменить" });
+    expect(r.queryByRole("button", { name: "Добавить вопрос" })).toBeNull();
   });
 });

@@ -21,6 +21,7 @@ case "\$1" in
   restart)
     id=\$(basename "\$(readlink "$T/current" 2>/dev/null)")
     echo "\$id" >> "$T/restarts"
+    [[ ! -e "$T/full" ]] || mkdir -p "$T/worked.tmp"
     grep -qx "\$id" "$T/hang" 2>/dev/null && sleep 30
     ! grep -qx "\$id" "$T/bad" 2>/dev/null ;;
   is-failed) grep -qx "\$(basename "\$(readlink "$T/current")")" "$T/crash" 2>/dev/null ;;
@@ -90,7 +91,7 @@ touch "$T/unit"
 prev() { cat "$T/previous" 2>/dev/null || true; }
 restarts() { grep -vx reset "$T/restarts" 2>/dev/null | tr '\n' ' ' | sed 's/ $//' || true; }
 rawcalls() { tr '\n' ' ' < "$T/restarts" 2>/dev/null | sed 's/ $//'; }
-reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang" "$T/rolled-back" "$T/dead" "$T/slow" "$T/wrong" "$T/crash" "$T/curls" "$T/api-enabled" "$T/nodb" "$T/latedb" "$T/olddb"; }
+reset() { rm -f "$T/current" "$T/previous" "$T/restarts" "$T/bad" "$T/hang" "$T/rolled-back" "$T/dead" "$T/slow" "$T/wrong" "$T/crash" "$T/curls" "$T/api-enabled" "$T/nodb" "$T/latedb" "$T/olddb" "$T/worked"; }
 rc_of() { local rc=0; "$@" 2>/dev/null || rc=$?; echo "$rc"; }
 
 # 1. нормальное переключение перезапускает API на новом релизе
@@ -252,5 +253,52 @@ two; echo "$B" > "$T/bad"; rc=$(rc_of "$T/ds" switch "$B"); rm -f "$T/bad"; [[ "
 rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 1 && $(cur) == "$A" ]] || fail "16д: rollback rc=$rc current=$(cur)"
 # 16е. откат оборвался между отметкой и переключением: отметка стоит на текущем релизе, повтор отката работает
 two; echo "$B" > "$T/rolled-back"; rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 0 && $(cur) == "$A" ]] || fail "16е: rc=$rc current=$(cur)"
+
+# --- Issue 2049: откат на любой отработавший релиз по SHA ---
+D=$(printf '4%.0s' {1..40}); G=$(printf '5%.0s' {1..40})
+for id in $D $G; do mkdir -p "$T/releases/$id/site" "$T/releases/$id/api"; echo "$id" > "$T/releases/$id/site/index.html"; done
+tg() { "$T/ds" targets | tr '\n' ' '; }
+four() { two; "$T/ds" switch "$C" 2>/dev/null; "$T/ds" switch "$D" 2>/dev/null; rm -f "$T/restarts" "$T/curls"; }   # A B C D, current=D
+# 18. на третий релиз назад одним действием; отметка «ушли откатом» та же, что у обычного отката
+four; [[ "$(tg)" == "$C $B $A " ]] || fail "18: список '$(tg)'"
+"$T/ds" rollback "$A" 2>/dev/null || fail "18: откат на A не прошел"
+[[ "$(status)" == "current=$A previous=$D rolledback=$D " && "$(restarts)" == "$A" && -z "$(tg)" ]] || fail "18: '$(status)' перезапуски '$(restarts)' список '$(tg)'"
+rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 1 && $(cur) == "$A" ]] || fail "18: повтор обычного отката вернул откаченный релиз"
+# 18б. релизы, с которых ушли, назад не предлагаются и после следующего выката; отработавшие до них остаются
+four; "$T/ds" rollback "$B" 2>/dev/null; "$T/ds" switch "$G" 2>/dev/null; [[ "$(tg)" == "$B $A " ]] || fail "18б: '$(tg)'"
+for id in $C $D; do rc=$(rc_of "$T/ds" rollback "$id"); [[ "$rc" == 1 && $(cur) == "$G" && $(prev) == "$B" ]] || fail "18б: откат на $id: rc=$rc"; done
+"$T/ds" rollback "$A" 2>/dev/null; [[ $(cur) == "$A" ]] || fail "18б: второй откат, глубже"
+# 18в. отказ до переключения: текущий, не работавший, удаленный с диска, неполный SHA, лишний аргумент
+four; for bad in "$D" "$G" "${A:0:12}" "../x" ""; do rc=$(rc_of "$T/ds" rollback "$bad"); [[ "$rc" == 1 && "$(status)" == "current=$D previous=$C " && -z "$(restarts)" ]] || fail "18в: '$bad' rc=$rc '$(status)'"; done
+rc=$(rc_of "$T/ds" rollback "$A" x); [[ "$rc" == 1 && $(cur) == "$D" ]] || fail "18в: лишний аргумент"
+mv "$T/releases/$A" "$T/gone"; [[ "$(tg)" == "$C $B " ]] || fail "18в: удаленный релиз в списке"; rc=$(rc_of "$T/ds" rollback "$A"); mv "$T/gone" "$T/releases/$A"; [[ "$rc" == 1 && $(cur) == "$D" ]] || fail "18в: удаленный"
+# 18г. выбранный релиз не поднялся или не видит базу: нынешний возвращен, код 10, список и отметки прежние
+for how in dead nodb; do four; $how "$A"; rc=$(rc_of "$T/ds" rollback "$A")
+  [[ "$rc" == 10 && "$(status)" == "current=$D previous=$C " && "$(restarts)" == "$A $D" && "$(tg)" == "$C $B $A " ]] || fail "18г $how: rc=$rc '$(status)' '$(tg)'"; done
+# 18д. релиз, не поднявшийся при выкате, отработавшим не считается; ушли обычным откатом: тоже
+four; dead "$G"; rc=$(rc_of "$T/ds" switch "$G"); [[ "$rc" == 10 && "$(tg)" == "$C $B $A " ]] || fail "18д: '$(tg)'"
+rm "$T/dead"; "$T/ds" rollback 2>/dev/null; "$T/ds" switch "$G" 2>/dev/null; [[ "$(tg)" == "$C $B $A " ]] || fail "18д: после отката с D '$(tg)'"
+four; echo "$D" > "$T/bad"; rc=$(rc_of "$T/ds" switch "$D"); rm "$T/bad"; "$T/ds" switch "$G" 2>/dev/null; [[ "$rc" == 10 && "$(tg)" == "$C $B $A " ]] || fail "18д: сервер сам ушел с D: '$(tg)'"
+# 18е. перезапуск текущего список не меняет; осознанный выкат откаченного возвращает его в список
+four; "$T/ds" switch "$D" 2>/dev/null; [[ "$(tg)" == "$C $B $A " ]] || fail "18е: '$(tg)'"
+"$T/ds" rollback 2>/dev/null; "$T/ds" switch "$D" 2>/dev/null; "$T/ds" switch "$G" 2>/dev/null; [[ "$(tg)" == "$D $C $B $A " ]] || fail "18е: D выкачен снова '$(tg)'"
+# 18ж. первый вызов после обновления скрипта (списка еще нет): известны текущий и прежний, откаченный не предлагается
+two; rm "$T/worked"; [[ "$(tg)" == "$A " && ! -e "$T/worked" ]] || fail "18ж: '$(tg)'"; "$T/ds" switch "$C" 2>/dev/null; [[ "$(tg)" == "$B $A " ]] || fail "18ж: после выката '$(tg)'"
+two; "$T/ds" rollback 2>/dev/null; rm "$T/worked"; [[ -z "$(tg)" ]] || fail "18ж: откаченный B в списке '$(tg)'"
+# 18з. закрытый канал SSH: откат доходит до перезапуска
+four; rc=0; ( sleep 0.3; exec "$T/ds" rollback "$B" ) 2> >(true) || rc=$?; [[ "$rc" == 0 && $(cur) == "$B" && "$(restarts)" == "$B" ]] || fail "18з: rc=$rc"
+# 18и. место на диске кончилось за время перезапуска (список не пишется): возврат все равно выполнен, удачный выкат не красный
+four; dead "$A"; : > "$T/full"; rc=$(rc_of "$T/ds" rollback "$A"); rm -rf "$T/full" "$T/worked.tmp"
+[[ "$rc" == 10 && "$(status)" == "current=$D previous=$C " && "$(restarts)" == "$A $D" ]] || fail "18и: rc=$rc '$(status)'"
+four; : > "$T/full"; rc=$(rc_of "$T/ds" switch "$G"); rm -rf "$T/full" "$T/worked.tmp"; [[ "$rc" == 0 && $(cur) == "$G" ]] || fail "18и: выкат rc=$rc"
+# 18к. процесс убит посреди отката на A: обычный откат не возвращает релиз, с которого уходили, повтор доводит дело до конца
+killed() { sed "$1" "$T/ds" > "$T/ds-kill"; ! cmp -s "$T/ds" "$T/ds-kill" || fail "18к: подмена не сработала"; chmod +x "$T/ds-kill"; "$T/ds-kill" rollback "$A" 2>/dev/null && fail "18к: не убит" || true; }
+for at in 's/^      point "\$id"$/      kill -9 $$/' 's/^      set_rolled_back "\$cur"$/      kill -9 $$/'; do   # второй: в обеих ветках отката отступ один
+  four; killed "$at"; [[ "$(status)" == "current=$D previous=$D " ]] || fail "18к: до смены релиза '$(status)'"
+  rc=$(rc_of "$T/ds" rollback); [[ "$rc" == 1 && $(cur) == "$D" ]] || fail "18к: обычный откат rc=$rc"
+  "$T/ds" rollback "$A" 2>/dev/null; [[ "$(status)" == "current=$A previous=$D rolledback=$D " ]] || fail "18к: повтор '$(status)'"
+done
+four; killed 's/^      log "rollback: .*выбран по SHA.*/      kill -9 $$/'; [[ "$(status)" == "current=$A previous=$D rolledback=$D " && -z "$(restarts)" ]] || fail "18к: после смены '$(status)'"
+"$T/ds" switch "$A" 2>/dev/null; [[ "$(status)" == "current=$A previous=$D rolledback=$D " && "$(restarts)" == "$A" && -z "$(tg)" ]] || fail "18к: перезапуск '$(status)'"
 
 echo "deploy-switch: все проверки прошли"

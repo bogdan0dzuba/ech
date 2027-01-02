@@ -2310,6 +2310,74 @@ export const scenarios = {
     check(await block.count() === 0, "сотрудник без прав суперадмина блока не видит");
   },
 
+  async adminHoldAgain({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2176: после восстановления базы суперадмин сам включает запрет отправки, и когда его нет, и поверх действующего
+    const block = page.getByRole("region", { name: "Отправка остановлена" });
+    const form = page.getByRole("form", { name: /Включить запрет/ });
+    const turnOn = async (name) => {
+      await page.getByRole("button", { name }).click();
+      await form.getByLabel("Время копии или снимка, по Москве").fill(new Date(Date.now() - 5 * 3600_000 + 3 * 3600_000).toISOString().slice(0, 16));
+      await form.getByRole("button", { name }).click();
+      check(await visible(page.getByText(/без нее запрет не включается/)), `${name}: без отметки отказ`);
+      await noOverflow(name);
+      await noYo(name);
+      await shot(`engine-${name === "Включить запрет" ? "hold-on" : "hold-again"}`);
+      await form.getByLabel(/Базу восстановили из копии/).check();
+      await form.getByRole("button", { name }).click();
+      await form.waitFor({ state: "detached" });
+    };
+    await go("/admin/engine?mock=admin&mock_login=1");
+    await page.getByRole("region", { name: "Требует человека" }).waitFor();
+    check(await block.count() === 0, "запрета нет, блока нет");
+    await turnOn("Включить запрет");
+    await block.waitFor();
+    check(await visible(block.getByText(/Запрет включил сотрудник/)), "после включения виден блок «Отправка остановлена»");
+    check(await visible(page.getByText(/Отправка остановлена, снять запрет/)), "и строка в «Требует человека»");
+    await go("/admin/engine?mock=admin&mock_login=1&mock_hold=run_gap");
+    check(await block.getByText("нужно повторить").count() === 0, "до включения статьи загружены");
+    await turnOn("Включить запрет заново");
+    await visible(block.getByText(/Запрет включил сотрудник/));
+    check(await block.getByText("нужно повторить").count() === 2, "после включения заново статьи нужно загрузить еще раз");
+  },
+
+  async adminIndexGate({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2128: пороги тревоги «Яндекс не берет новые статьи» меняют в карточке клиента
+    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    await page.getByRole("button", { name: /^Страницы в поиске/ }).first().click();
+    const panel = page.getByRole("region", { name: /^Страницы в поиске/ });
+    check(await visible(panel.getByText(/В поиске 8 из 20/)), "виден итог последнего расчета");
+    check(await visible(panel.getByText(/Яндекс не берет новые статьи/)), "тревога названа");
+    await noOverflow("страницы в поиске");
+    await noYo("страницы в поиске");
+    await panel.scrollIntoViewIfNeeded();
+    await shot("client-index-gate");
+    await panel.getByLabel(/если в поиске меньше/).fill("101");
+    await panel.getByRole("button", { name: "Сохранить" }).click();
+    check(await visible(panel.getByText(/целое число от 1 до 100/)), "порог вне пределов не принимается");
+    await panel.getByLabel(/если в поиске меньше/).fill("30");
+    await panel.getByRole("button", { name: "Сохранить" }).click();
+    check(await visible(panel.getByText("Пороги сохранены.")), "порог сохранен");
+    check(await visible(panel.getByText("В порядке")), "итог пересчитан по новому порогу");
+  },
+
+  async adminPanelQuestion({ page, check, go, noOverflow, noYo, shot }) {
+    // Issue #2128: вопрос в черновик панели добавляют на экране, лишний о нише можно убрать
+    await go("/admin/ai-probe?mock=admin&mock_login=1");
+    await page.getByText("ВентПром (демо)").first().click();
+    await page.getByRole("button", { name: "Подготовить вопросы" }).click();
+    await page.getByRole("button", { name: "Добавить вопрос" }).click();
+    await page.getByRole("textbox", { name: "Новый вопрос" }).fill("Сколько стоит вентиляция для кафе на 50 мест?");
+    await noOverflow("новый вопрос");
+    await noYo("новый вопрос");
+    await shot("panel-question");
+    await page.getByRole("button", { name: "Добавить", exact: true }).click();
+    const added = page.getByRole("listitem").filter({ hasText: "вентиляция для кафе" });
+    check(await visible(added), "вопрос в списке");
+    await added.getByRole("button", { name: /^Убрать вопрос/ }).click();
+    await added.waitFor({ state: "detached" });
+    check(await page.getByRole("button", { name: "Утвердить вопросы" }).isEnabled(), "после удаления утвердить можно");
+  },
+
   async adminNotifyBotReauth({ page, check, go, start, noYo, shot }) {
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/telegram-bot");
@@ -2426,6 +2494,54 @@ export const scenarios = {
     await link.waitFor();
     await go("/analytics/months/2027-05");
     await page.getByText("Такого отчета нет").waitFor();
+  },
+  async weeklyReport({ page, check, go, noOverflow, noYo, shot, start }) {
+    // наполненный проект: список недель и страница недели
+    await start("connected", "/analytics");
+    const list = page.getByRole("region", { name: "Отчеты по неделям" });
+    const link = list.getByRole("link", { name: "8-14 февраля 2027" });
+    await link.waitFor();
+    check(await list.getByText("неделя пропущена").isVisible(), "пропущенная неделя названа");
+    await list.scrollIntoViewIfNeeded();
+    await shot("1-list", false);
+    await link.click();
+    await page.getByRole("heading", { level: 1, name: "Отчет за неделю 8-14 февраля 2027" }).waitFor();
+    await page.getByRole("region", { name: "Откуда пришли люди" }).waitFor();
+    check(await page.getByText(/по данным на/).first().isVisible(), "сказано, на какой день числа");
+    check(await page.locator('[data-source="goals"][data-metric="leads"]').first().isVisible(), "заявки недели видны");
+    check(await page.getByRole("region", { name: "Что заметили" }).getByText("Почти в первой десятке").isVisible(), "наблюдения видны");
+    check(await page.getByText("в среднем за месяц, без контрольного сравнения").isVisible(), "сравнение с началом без контроля");
+    check((await page.getByRole("region", { name: "Для команды" }).count()) === 0, "клиент служебного не видит");
+    const orig = page.viewportSize();
+    for (const w of [320, 390, 768, 1280]) {
+      await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
+      await afterResize(page);
+      await noOverflow(`отчет за неделю, ${w} px`);
+      const cut = await page.locator(".mr-table").evaluate((t) => t.scrollWidth > t.closest(".table-wrap").clientWidth + 1);
+      check(!cut, `${w} px: таблица источников видна целиком`);
+      await shot(`2-week-${w}`);
+    }
+    if (orig) await page.setViewportSize(orig);
+    await noYo("отчет за неделю");
+    await page.getByRole("link", { name: "Все отчеты" }).click();
+    await link.waitFor();
+    await go("/analytics/weeks/2027-02-09");
+    await page.getByText("Такого отчета нет").waitFor();
+    // новый проект: отчетов нет, сказано, когда ждать
+    await start("fresh", "/analytics");
+    await page.getByText(/Отчетов по неделям пока нет. Первый отчет появится после первой полной недели/).waitFor();
+    await noOverflow("новый проект");
+    await noYo("новый проект");
+    await shot("3-new");
+    // сбой источника: «это не ноль», а не нули
+    await start("failing", "/analytics/weeks/2027-02-08");
+    const yandex = page.getByRole("region", { name: "Весь сайт: Яндекс" });
+    await yandex.waitFor();
+    check(await yandex.getByText(/Это не ноль/).first().isVisible(), "сбой источника не выдан за ноль");
+    check((await yandex.locator("[data-metric]").count()) === 0, "чисел при сбое нет");
+    await noOverflow("сбой источника");
+    await noYo("сбой источника");
+    await shot("4-failing");
   },
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");

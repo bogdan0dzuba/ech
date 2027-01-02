@@ -211,10 +211,16 @@ def test_no_transaction_is_open_while_the_site_answers(world, monkeypatch):
     with_wordpress(world)
     asked = []
 
-    def idle(*_):
-        asked.append(world.db.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction'"
-                                          " AND datname = current_database() AND pid <> pg_backend_pid()")))
+    def waiting():
+        pids = world.db.scalars(text("SELECT pid FROM pg_stat_activity WHERE state = 'idle in transaction'"
+                                     " AND datname = current_database() AND pid <> pg_backend_pid()")).all()
         world.db.commit()
+        return set(pids)
+
+    before = waiting()  # сеанс, который не закрыл прежний тест того же процесса, к этим запросам не относится
+
+    def idle(*_):
+        asked.append(len(waiting() - before))
 
     adapter = world.wordpress
     monkeypatch.setattr(world, "wordpress", lambda creds: idle() or adapter(creds))

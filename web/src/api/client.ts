@@ -287,6 +287,7 @@ import {
   type AdminClientStall,
   type ClientAsks,
   type GoogleCheck,
+  type IndexGate,
   type ClientsView,
   type TestTag,
   type MailNotify,
@@ -315,7 +316,11 @@ import {
   type MonthChange,
   type MonthAiSystem,
   type MonthlyReport,
+  type MonthSearchUpdate,
   type MonthlyReports,
+  type WeeklyReport,
+  type WeeklyReports,
+  type WeeklySignalItem,
   type SearchSplit,
   type SearchSplitPart,
   type MonthSource,
@@ -1285,6 +1290,27 @@ export function normalizeGoogleCheck(raw: unknown): GoogleCheck {
   return {
     links: actions && security ? { actions, security } : null,
     last: at && (last.result === "clean" || last.result === "found") ? { at, result: last.result, note: str(last.note) } : null,
+  };
+}
+
+/** Без порогов и пределов форму не построить: такой ответ это сбой, а не «все по умолчанию». */
+export function normalizeIndexGate(raw: unknown): IndexGate {
+  const r = asObj(raw), custom = asObj(r.custom), defaults = asObj(r.defaults), limits = asObj(r.limits);
+  const need = (v: unknown): number => {
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new ApiRequestError("bad_response", 502);
+    return v;
+  };
+  const range = (v: unknown): [number, number] => (Array.isArray(v) ? [need(v[0]), need(v[1])] : [need(null), 0]);
+  if (typeof r.enabled !== "boolean") throw new ApiRequestError("bad_response", 502);
+  return {
+    enabled: r.enabled, min_share: need(r.min_share), min_pages: need(r.min_pages),
+    custom: { min_share: finiteOrNull(custom.min_share), min_pages: finiteOrNull(custom.min_pages) },
+    defaults: { min_share: need(defaults.min_share), min_pages: need(defaults.min_pages) },
+    limits: { min_share: range(limits.min_share), min_pages: range(limits.min_pages) },
+    min_age_days: need(r.min_age_days), fresh_days: need(r.fresh_days), reopen_margin: need(r.reopen_margin),
+    state: r.state === "open" || r.state === "closed" || r.state === "insufficient" ? r.state : null,
+    reason: strOrNull(r.reason), sample: finiteOrNull(r.sample), in_search: finiteOrNull(r.in_search), no_data: finiteOrNull(r.no_data), share: finiteOrNull(r.share),
+    evaluated_at: strOrNull(r.evaluated_at), closed_since: strOrNull(r.closed_since), publishing_paused: r.publishing_paused === true, pause_reason: str(r.pause_reason), silent: r.silent === true,
   };
 }
 
@@ -2429,6 +2455,7 @@ export function normalizeLeadGoals(raw: unknown): LeadGoalsList {
     counter_id: str(r.counter_id),
     goals: r.goals.filter(isObj).filter((g) => typeof g.id === "string" && g.id !== "").map((g) => ({ id: str(g.id), name: str(g.name), type: str(g.type), chosen: g.chosen === true })),
     missing: stringList(r.missing),
+    auto: r.auto === true,
     max: typeof r.max === "number" && Number.isFinite(r.max) && r.max > 0 ? r.max : 19,
   };
 }
@@ -2862,7 +2889,6 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
   const notes = partBody(parts, "notes");
   const pkg = mat.package, research = mat.research;
   const google = parts.summary_google;
-  const leads = tr.leads;
   const metrikaArticles = monthArticles(parts, "articles"), googleArticles = monthArticles(parts, "articles_google");
   const aiEnabled = partBody(parts, "ai_answers").enabled;
   return {
@@ -2885,16 +2911,7 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
     yandex: monthSources(partBody(parts, "summary_yandex")),
     google: monthSources(partBody(parts, "summary_google")),
     google_hidden: isRec(google) && google.reason === "support_hidden",
-    traffic: {
-      status: knownStatus(tr.status),
-      reason: strOrNull(tr.reason),
-      lines: recs(tr.lines).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
-      ai: recs(tr.ai).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
-      total: monthTrafficLine(tr.total),
-      data_from: strOrNull(tr.data_from),
-      leads: leads === "ok" || leads === "not_chosen" || leads === "no_data" ? leads : null,
-      previous_reason: strOrNull(tr.previous_reason),
-    },
+    traffic: trafficPart(tr),
     articles: metrikaArticles && {
       metrika: metrikaArticles,
       google: googleArticles,
@@ -2903,11 +2920,153 @@ export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
     ai_answers: isRec(parts.ai_answers) && isRec(parts.ai_answers.body) ? monthAi(partBody(parts, "ai_answers").systems) : null,
     ai_enabled: typeof aiEnabled === "boolean" ? aiEnabled : null,
     notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
-    updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
-      id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
-      link: typeof e.link === "string" && /^\/obnovleniya\//.test(e.link) ? e.link : "/obnovleniya/",
-    })),
+    updates: searchUpdates(isRec(notes.updates) ? notes.updates.events : null),
     search_split: normalizeSearchSplit(r.search_split),
+  };
+}
+
+const searchUpdates = (v: unknown): MonthSearchUpdate[] =>
+  recs(v).filter((e) => typeof e.id === "string").map((e) => ({
+    id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
+    link: typeof e.link === "string" && /^\/obnovleniya\//.test(e.link) ? e.link : "/obnovleniya/",
+  }));
+function trafficPart(tr: Record<string, unknown>): MonthlyReport["traffic"] {
+  const leads = tr.leads;
+  return {
+    status: knownStatus(tr.status),
+    reason: strOrNull(tr.reason),
+    lines: recs(tr.lines).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
+    ai: recs(tr.ai).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
+    total: monthTrafficLine(tr.total),
+    data_from: strOrNull(tr.data_from),
+    leads: leads === "ok" || leads === "not_chosen" || leads === "no_data" ? leads : null,
+    previous_reason: strOrNull(tr.previous_reason),
+  };
+}
+
+const shiftDay = (iso: string, days: number) => new Date(Date.parse(iso) + days * 86400_000).toISOString().slice(0, 10);
+
+/** Список недельных отчетов (Issue #723). Битая строка пропускается. */
+export function normalizeWeeklyReports(raw: unknown): WeeklyReports {
+  const r = asObj(raw);
+  if (!Array.isArray(r.weeks)) throw new ApiRequestError("bad_response", 502);
+  const p = isRec(r.pending) ? r.pending : {};
+  const week = isoDay(p.week_start);
+  return {
+    project_id: strOrNull(r.project_id),
+    weeks: recs(r.weeks).filter((w) => isoDay(w.week_start) !== null).map((w) => ({
+      week_start: str(w.week_start), status: w.status === "ok" || w.status === "skipped" ? w.status : "no_data",
+      late: w.late === true, built_at: str(w.built_at), signals_new: nonNegOrNull(w.signals_new),
+    })),
+    pending: week && (p.state === "waiting" || p.state === "error") ? { week_start: week, state: p.state, reason: strOrNull(p.reason) } : null,
+  };
+}
+
+function weeklySignals(v: unknown): WeeklyReport["signals"] {
+  const s = isRec(v) ? v : {};
+  const built = s.status === "ok" || s.status === "partial" || s.status === "no_data";
+  const items: WeeklySignalItem[] = recs(s.items).filter((i) => typeof i.rule === "string").map((i) => ({
+    rule: str(i.rule), system: str(i.system), audience: i.audience === "team" ? "team" : "client",
+    subject_kind: str(i.subject_kind), subject: str(i.subject), numbers: isRec(i.numbers) ? i.numbers : {}, is_new: i.is_new === true,
+    query: isRec(i.query) ? strOrNull(i.query.text) : null,
+    article: isRec(i.label) && typeof i.label.title === "string" ? { title: i.label.title, url: httpUrl(i.label.url) } : null,
+  }));
+  const rules = recs(s.rules);
+  const google_counts = recs(s.google_counts).flatMap((g) => { const count = intOr0(g.count); return typeof g.rule === "string" && count ? [{ rule: g.rule, count }] : []; });
+  return {
+    built,
+    items,
+    google_counts,
+    // team_review: у правила есть находки только для команды, клиенту нельзя говорить «ничего не заметили»
+    complete: built && rules.length > 0 && !google_counts.length && rules.every((r) => r.status === "counted" && r.reason !== "team_review"),
+    not_counted: rules.filter((r) => r.status === "not_counted").map((r) => ({ rule: str(r.rule), system: str(r.system), text: str(r.reason_text) })),
+  };
+}
+
+/** Отчет недели (Issue #723). Нет числа = null, не ноль; адреса только http(s). */
+export function normalizeWeeklyReport(raw: unknown): WeeklyReport {
+  const r = asObj(raw);
+  const week = isoDay(r.week_start);
+  if (!week || !isRec(r.parts)) throw new ApiRequestError("bad_response", 502);
+  const parts = r.parts;
+  const head = partBody(parts, "header");
+  const hidden = (name: string) => { const p = parts[name]; return isRec(p) && p.reason === "support_hidden"; };
+  const sources = (name: string) => monthSources({ sources: recs(partBody(parts, name).sources).map((s) => ({ ...s, current: s.week })) });
+  const art = partBody(parts, "articles");
+  const contrib = isRec(art.contribution) ? art.contribution : null;
+  const ya = isRec(art.yandex) ? art.yandex : {};
+  const pkg = art.package;
+  const review = partBody(parts, "article_review");
+  const gcontrib = partBody(parts, "article_review_google").contribution;
+  const idx = partBody(parts, "indexing");
+  const point = isRec(idx.point) ? idx.point : {};
+  const before = isRec(idx.previous_point) ? idx.previous_point : {};
+  const ai = partBody(parts, "ai");
+  const citation = isRec(ai.citation) ? ai.citation : null;
+  const robots = isRec(ai.robots) && ai.robots.status === "ok" ? ai.robots : null;
+  const notes = partBody(parts, "notes");
+  const counts = isRec(review.counts) ? review.counts : {};
+  const statusText = new Map(recs(review.items).map((i) => [str(i.status), str(i.status_text)]));
+  return {
+    week_start: week,
+    skipped: r.status === "skipped",
+    late: r.late === true,
+    built_at: str(r.built_at),
+    site: strOrNull(head.site),
+    previous_week: { from: shiftDay(week, -7), to: shiftDay(week, -1) },
+    yandex: sources("summary_yandex"),
+    google: sources("summary_google"),
+    google_hidden: hidden("summary_google"),
+    traffic: isRec(parts.traffic) && isRec(parts.traffic.body) && typeof partBody(parts, "traffic").status === "string" ? trafficPart(partBody(parts, "traffic")) : null,
+    articles: typeof art.published_week === "number"
+      ? {
+          published_week: intOr0(art.published_week),
+          published_total: intOr0(art.published_total),
+          young: intOr0(art.young_articles),
+          package: isRec(pkg) ? { obligation: intOr0(pkg.obligation), published: intOr0(pkg.published) } : null,
+          metrika: contributionBlock(contrib),
+          // из changes, а не из previous: при неназванных страницах прошлой недели сервер там число убирает (это «не меньше»)
+          metrika_previous: Object.fromEntries(Object.entries(isRec(contrib?.changes) ? contrib.changes : {}).map(([k, c]) => [k, isRec(c) ? finiteOrNull(c.before) : null])),
+          google: contributionBlock(gcontrib),
+          yandex: {
+            status: ya.status === "ok" ? "ok" : "no_data",
+            reason: strOrNull(ya.reason),
+            impressions: ya.status === "ok" ? nonNegOrNull(ya.impressions) : null,
+            clicks: ya.status === "ok" ? nonNegOrNull(ya.clicks) : null,
+            not_covered: intOr0(ya.not_covered),
+            preliminary: ya.preliminary === true,
+            period: dateRange(ya),
+            days: nonNegOrNull(ya.days),
+            days_total: nonNegOrNull(ya.days_total),
+          },
+        }
+      : null,
+    indexing: isoDay(point.day) && isRec(point.values) ? { day: str(point.day), values: nonNegMap(point.values), previous: nonNegMap(before.values) } : null,
+    ai: citation
+      ? {
+          runs: recs(citation.runs).filter((x) => typeof x.system === "string" && isoDay(x.measured_on) !== null).map((x) => ({
+            system: str(x.system), kind: aiKind(x.kind), measured_on: str(x.measured_on),
+            mention_share: x.conclusion === true ? share(x.mention_share) : null, note: AI_NOTES.find((n) => n === x.note) ?? null,
+          })),
+          last_measured_on: isoDay(citation.last_measured_on),
+          robots: robots ? nonNegOrNull(robots.total) : null,
+        }
+      : null,
+    start: ["start_yandex", "start_google"].flatMap((name) => recs(partBody(parts, name).sources))
+      .filter((s) => typeof s.source === "string" && s.status === "ok")
+      .map((s) => normalizeMetricPeriods(s, "start")),
+    signals: weeklySignals(r.signals),
+    failed: Object.keys(parts).filter((name) => partBody(parts, name).reason === "internal"),
+    notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => ({ code: str(n.code), text: str(n.text) })).filter((n) => n.text),
+    updates: searchUpdates(isRec(notes.updates) ? notes.updates.events : null),
+    team: {
+      sources: [...recs(head.sources), ...recs(partBody(parts, "header_google").sources)].filter((s) => typeof s.key === "string").map((s) => ({
+        key: str(s.key), title: str(s.title), status: knownStatus(s.status), last_day: isoDay(s.last_day),
+        days_missing: intOr0(s.days_missing), days_empty: intOr0(s.days_empty),
+      })),
+      failed_parts: [head, partBody(parts, "header_google")].flatMap((h) => (Array.isArray(h.failed_parts) ? h.failed_parts.map((x) => str(x)) : [])),
+      review: Object.entries(counts).flatMap(([status, n]) => { const text = statusText.get(status); const count = intOr0(n); return text && count ? [{ text, count }] : []; }),
+    },
   };
 }
 
@@ -3019,7 +3178,10 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck), min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, by: (Array.isArray(r.gate.by) ? r.gate.by : []).filter((x): x is PageWatch["gate"]["by"][number] => x === "share" || x === "recent" || x === "owner"), stuck: finiteOrNull(r.gate.stuck),
+      articles: recs(r.gate.articles).filter((a) => httpUrl(a.url)).map((a) => ({ url: str(a.url), title: strOrNull(a.title), blog: a.blog === true, reason: str(a.reason) })),
+      place: (["site", "blog", "both"] as const).find((x) => x === (r.gate as { place?: unknown }).place) ?? null,
+      min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
@@ -4771,6 +4933,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSearchSplit: async () => normalizeSearchSplit(await must<unknown>("GET", "/api/site/health/search-split")),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
+    listWeeklyReports: async () => normalizeWeeklyReports(await must<unknown>("GET", "/api/reports/weekly")),
+    getWeeklyReport: async (week: string) => normalizeWeeklyReport(await must<unknown>("GET", `/api/reports/weekly/${encodeURIComponent(week)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),
@@ -5031,6 +5195,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     startAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
     dropAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("DELETE", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft`)),
     approveAiPanel: async (id: string) => normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/approve`)),
+    addAiPanelQuestion: async (id, text, kind) =>
+      normalizeAiPanel(await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions`, { text, kind })),
     setAiPanelQuestion: async (id: string, key: string, text: string) =>
       normalizeAiPanel(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/ai-panel/draft/questions/${encodeURIComponent(key)}`, { text })),
     removeAiPanelQuestion: async (id: string, key: string) =>
@@ -5042,6 +5208,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     removeThreadsApp: async () => normalizeThreadsApp(await must<unknown>("DELETE", "/api/admin/threads-app")),
     getEngineState: () => must<EngineState>("GET", "/api/admin/engine"),
     getPublisherGuard: async () => normalizePublisherGuard(await must<unknown>("GET", "/api/admin/publisher/guard")),
+    holdPublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/hold", input)),
     releasePublisherGuard: async (input) => normalizePublisherGuard(await must<unknown>("POST", "/api/admin/publisher/guard/release", input)),
     getDraftRewrite: () => must<DraftRewriteState>("GET", "/api/admin/draft-rewrite"),
     setDraftRewrite: (enabled: boolean) => must<DraftRewriteState>("PUT", "/api/admin/draft-rewrite", { enabled }),
@@ -5286,6 +5453,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return normalizeAiPlaces(...await Promise.all([read("sources"), read("gaps"), read("services").catch(() => null)]));
     },
     getClientAsks: async (id) => normalizeClientAsks(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/asks`)),
+    getIndexGate: async (id) => normalizeIndexGate(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/index-gate`)),
+    setIndexGate: async (id, input) => normalizeIndexGate(await must<unknown>("PUT", `/api/admin/clients/${encodeURIComponent(id)}/index-gate`, input)),
     getGoogleCheck: async (id) => normalizeGoogleCheck(await must<unknown>("GET", `/api/admin/clients/${encodeURIComponent(id)}/google-check`)),
     markGoogleCheck: async (id, result, note = "") => {
       const r = await must<unknown>("POST", `/api/admin/clients/${encodeURIComponent(id)}/google-check`, { result, note });

@@ -38,6 +38,7 @@ import { demoWebmasterDetails } from "./mockWebmasterDetails";
 import { demoPostResults } from "./mockPostResults";
 import { demoArticlesAi, demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports, demoSearchSplit } from "./mockMonthly";
+import { demoWeeklyReport, demoWeeklyReports } from "./mockWeekly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -199,6 +200,7 @@ import {
   type ClientAsk,
   type ClientAsks,
   type GoogleCheck,
+  type IndexGate,
   type ClientContacts,
   type ClientProgress,
   type ClientProgressStep,
@@ -1939,6 +1941,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     ],
   };
   const demoAsksSent: Record<string, string> = {};
+  // у второго демо-клиента Яндекс не берет новые статьи, у остальных все в порядке
+  const demoGates: Record<string, { enabled: boolean; min_share: number | null; min_pages: number | null }> = {};
+  const demoGate = (id: string): IndexGate => {
+    const own = demoGates[id] ?? { enabled: true, min_share: null, min_pages: null };
+    const min_share = own.min_share ?? 60, min_pages = own.min_pages ?? 20, sample = min_pages, in_search = Math.floor(sample * (id === "c2" ? 0.4 : 0.85));
+    const share = Math.floor((in_search * 100) / sample), closed = share < min_share, on = own.enabled;
+    return {
+      enabled: on, min_share, min_pages, custom: { min_share: own.min_share, min_pages: own.min_pages }, defaults: { min_share: 60, min_pages: 20 }, limits: { min_share: [1, 100], min_pages: [5, 100] },
+      min_age_days: 14, fresh_days: 7, reopen_margin: 10, state: on ? (closed ? "closed" : "open") : null, reason: null,
+      sample: on ? sample : null, in_search: on ? in_search : null, no_data: on ? 0 : null, share: on ? share : null,
+      evaluated_at: on ? new Date().toISOString() : null, closed_since: on && closed ? new Date().toISOString() : null, publishing_paused: false,
+      pause_reason: "Выпуск приостановлен: поисковик не успевает индексировать новые статьи. Статьи, которые не вышли из-за паузы, не пропадают: они переносятся на следующий месяц.", silent: false,
+    };
+  };
   const demoGoogle: Record<string, GoogleCheck["last"]> = {};
   const demoGoogleCheck = (id: string): GoogleCheck => {
     const c = demoClient(id);
@@ -3227,7 +3243,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         { id: "102", name: "Клик по номеру телефона", type: "action" },
         { id: "103", name: "Просмотр трех страниц", type: "number" },
       ];
-      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), max: 19 };
+      return { counter_id: state.site.metrika_counter_id, goals: goals.map((g) => ({ ...g, chosen: chosen.includes(g.id) })), missing: chosen.filter((id) => !goals.some((g) => g.id === id)), auto: chosen.length > 0 && state.site.lead_goals_state === "auto", max: 19 };
     },
     async chooseLeadGoals(counterId: string, ids: string[]): Promise<Site> {
       need();
@@ -3410,6 +3426,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(140);
       const found = demoMonthlyReport({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, month);
+      if (!found) throw new ApiRequestError("report_not_found", 404);
+      return found;
+    },
+    async listWeeklyReports() {
+      need();
+      await delay(120);
+      const reports = demoWeeklyReports({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+      // ссылка на отчет несет проект: в демо это тот, что открыт сейчас
+      return { ...reports, project_id: (await this.me())?.client?.id ?? null };
+    },
+    async getWeeklyReport(week) {
+      need();
+      await delay(140);
+      // чужой кабинет (режим поддержки или просмотр) чисел Google не получает (решение 110)
+      const outsider = Boolean((await this.me())?.view_only);
+      const found = demoWeeklyReport({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, week, { hideGoogle: outsider });
       if (!found) throw new ApiRequestError("report_not_found", 404);
       return found;
     },
@@ -5519,6 +5551,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         groups: DEMO_ASKS[clientId] ? [{ id: `${clientId}-chat`, title: "Клиент и Echo AI", state: "active" }] : [],
       };
     },
+    async getIndexGate(clientId) {
+      await delay(120);
+      needAdmin();
+      return demoGate(clientId);
+    },
+    async setIndexGate(clientId, input) {
+      await delay(120);
+      needAdmin();
+      demoGates[clientId] = input;
+      return demoGate(clientId);
+    },
     async getGoogleCheck(clientId: string): Promise<GoogleCheck> {
       await delay(120);
       needAdmin();
@@ -5855,6 +5898,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getPublisherGuard() {
       needSuper();
       await delay(150);
+      return { ...demoGuard };
+    },
+    async holdPublisherGuard({ window_from }) {
+      needFresh();
+      await delay(150);
+      if (Date.parse(window_from) > Date.now()) throw new ApiRequestError("bad_request", 400, { detail: "bad_window" });
+      const from = demoGuard.held && demoGuard.window_from && demoGuard.window_from < window_from ? demoGuard.window_from : window_from;
+      demoGuard = { ...demoGuard, held: true, hold_since: new Date().toISOString(), hold_reason: "manual", window_from: from, missing_imports: ["release", "ext"], restore_check: 3 };
       return { ...demoGuard };
     },
     async releasePublisherGuard({ note, confirmed, without_ext }) {

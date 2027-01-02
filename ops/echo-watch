@@ -16,6 +16,8 @@ export LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 CHANNEL=/var/lib/echo/alert-channel.env
 STATE=/var/lib/echo-watch
 LAST=$STATE/last-pass   # «время_прохода открытых_бед не_ушло_сообщений когда_Telegram_подтвердил_чат»
+LIVE_CHECKS=$STATE/live-checks   # «ok|red номер_запуска»: итог живых проверок после выката, пишет `echo-ctl live-checks` (Issue #2048)
+LIVE_RUNS=https://github.com/bogdan0dzuba/ech/actions/runs
 RUN_STATE=/run/echo-watch   # те же отметки в памяти: при полном диске STATE не записать, а без отметок сторож пишет каждый проход
 API_FLAG=/var/lib/echo/api-enabled
 API_HEALTH=http://127.0.0.1:8000/health
@@ -236,6 +238,16 @@ bad_certs() {  # имена, у которых Caddy отдает сертифи
   printf '%s' "$out"
 }
 
+live_checks() {  # красный итог держится, пока живые проверки не пройдут после следующего выката
+  local res="" id="" bad ok told sent
+  [[ ! -f $LIVE_CHECKS ]] || read -r res id < "$LIVE_CHECKS"
+  if [[ $res == red && $id =~ ^[0-9]{1,20}$ ]]; then
+    # красный после зеленого это новая беда, даже если «прошло» еще не сказано: выкаты идут чаще, чем длится CALM
+    st_read live; if (( ok > 0 )); then bad=0 ok=0 told=0; st_write live; fi
+    problem live 0 "проверки после выката не прошли: $LIVE_RUNS/$id"
+  else fine live "проверки после выката"; fi
+}
+
 run() {
   local u certs api_need=$CONFIRM
   check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
@@ -246,6 +258,7 @@ run() {
     check api "$api_need" "API кабинета не отвечает на /health" api_ok
     check api_db "$CONFIRM" "кабинет работает, но не видит базу, хотя база отвечает" api_db_ok
   fi
+  live_checks
   check key 0 "нет файла ключа шифрования token.env" key_ok
   [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 8 часов" backup_ok
   [[ ! -f $UPKEEP_TIMER || -e $UPKEEP_OFF ]] || check upkeep 0 "система не обновлялась больше 9 дней (docs/SERVER-UPKEEP.md)" upkeep_ok

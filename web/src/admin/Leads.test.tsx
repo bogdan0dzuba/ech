@@ -392,6 +392,19 @@ describe("Заявки аудита", () => {
     expect(text).toContain("12 из 10: срок нарушен");
   });
 
+  it("новое действие убирает прежний итог: отказ не стоит рядом с «Удалено»", async () => {
+    const byContact = vi.fn().mockResolvedValueOnce({ erased: 1, unreadable: 0, incomplete: false, working_days: 0, overdue: false })
+      .mockRejectedValueOnce(new ApiRequestError("bad_contact", 422));
+    open({ listAuditLeads: vi.fn().mockResolvedValue(page([])), getAuditConsent: vi.fn().mockResolvedValue(consent()), eraseAuditLeadsByContact: byContact });
+    for (const [value, said] of [["@ivan_seo", /Удалено заявок: 1\./], ["@x", /Контакт не похож/]] as const) {
+      fireEvent.change(await screen.findByLabelText("Контакт"), { target: { value } });
+      fireEvent.click(screen.getByText("Найти и удалить"));
+      fireEvent.click(screen.getByText("Да, удалить"));
+      expect(await screen.findByText(said)).toBeTruthy();
+    }
+    expect(screen.queryByText(/Удалено заявок/)).toBeNull();
+  });
+
   it("пустой список: «Нет данных», не ноль", async () => {
     open({ listAuditLeads: vi.fn().mockResolvedValue(page([], { counts: { new: 0, in_work: 0, done: 0, total: 0 } })), getAuditConsent: vi.fn().mockResolvedValue(consent()) });
     expect(await screen.findByText("Нет данных")).toBeTruthy();

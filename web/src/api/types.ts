@@ -88,11 +88,12 @@ export interface LeadGoal {
   type: string;
   chosen: boolean;
 }
-/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. max: предел выбора. */
+/** Цели выбранного счетчика. missing: отмеченные ранее цели, которых в счетчике больше нет. auto: их выбрал сервер. max: предел выбора. */
 export interface LeadGoalsList {
   counter_id: string;
   goals: LeadGoal[];
   missing: string[];
+  auto: boolean;
   max: number;
 }
 
@@ -1272,6 +1273,30 @@ export interface AiPanelIssue {
   key: string | null;
   keys: string[];
   value: string | null;
+}
+/** Калитка индексации клиента: итог последнего расчета и пороги. closed_since держится и тогда, когда данных стало мало. */
+export interface IndexGate {
+  enabled: boolean;
+  min_share: number;
+  min_pages: number;
+  custom: { min_share: number | null; min_pages: number | null };
+  defaults: { min_share: number; min_pages: number };
+  limits: { min_share: [number, number]; min_pages: [number, number] };
+  min_age_days: number;
+  fresh_days: number;
+  reopen_margin: number;
+  state: "open" | "closed" | "insufficient" | null;
+  reason: string | null;
+  sample: number | null;
+  in_search: number | null;
+  no_data: number | null;
+  share: number | null;
+  evaluated_at: string | null;
+  closed_since: string | null;
+  publishing_paused: boolean;
+  pause_reason: string;
+  /** Тестовый, архивный, скрытый, не выданный или остановленный проект: ночного расчета и сообщений команде нет. */
+  silent: boolean;
 }
 /** Список вопросов клиента к нейросетям в админке. */
 export interface AiPanelDraft {
@@ -3349,6 +3374,92 @@ export interface MonthlyReports {
   /** Ближайший отчет, которого еще нет; from: обычный день сборки, to: крайний. */
   next: { month: string; state: "later" | "collecting" | "delayed" | "no_data" | "held"; from: string; to: string } | null;
 }
+/** Список недельных отчетов (Issue #723, docs/WEEKLY-REPORT.md, раздел 7.1). */
+export interface WeeklyReports {
+  project_id: string | null;
+  weeks: { week_start: string; status: "ok" | "no_data" | "skipped"; late: boolean; built_at: string; signals_new: number | null }[];
+  /** Прошлая неделя, отчета за которую еще нет. */
+  pending: { week_start: string; state: "waiting" | "error"; reason: string | null } | null;
+}
+export interface WeeklySignalItem {
+  rule: string;
+  system: string;
+  audience: "client" | "team";
+  subject_kind: string;
+  subject: string;
+  /** Числа, по которым сработало правило; набор свой у каждого правила. */
+  numbers: Record<string, unknown>;
+  is_new: boolean;
+  /** Текст запроса из нынешнего снимка; null: запроса в нем нет, текст не хранится. */
+  query: string | null;
+  /** Наша статья; адрес только http(s). */
+  article: { title: string; url: string | null } | null;
+}
+/** Сохраненный отчет одной недели. Числа Google и режиму поддержки не приходят (google_hidden). null у числа = нет данных. */
+export interface WeeklyReport {
+  week_start: string;
+  /** Неделя пропущена из-за сбоя запусков: отчета по ней нет. */
+  skipped: boolean;
+  late: boolean;
+  built_at: string;
+  site: string | null;
+  previous_week: DateRange | null;
+  yandex: MonthSource[];
+  google: MonthSource[];
+  google_hidden: boolean;
+  traffic: MonthlyReport["traffic"] | null;
+  articles: {
+    published_week: number;
+    published_total: number;
+    young: number;
+    package: { obligation: number; published: number } | null;
+    metrika: ContributionBlock | null;
+    metrika_previous: Record<string, number | null>;
+    google: ContributionBlock | null;
+    yandex: {
+      status: "ok" | "no_data";
+      reason: string | null;
+      impressions: number | null;
+      clicks: number | null;
+      not_covered: number;
+      /** Неделя еще досчитывается: сумма за дни from..to (#2089). */
+      preliminary: boolean;
+      period: DateRange | null;
+      days: number | null;
+      days_total: number | null;
+    };
+  } | null;
+  /** Индексация на конец недели и неделей раньше; только для команды. */
+  indexing: { day: string; values: Record<string, number | null>; previous: Record<string, number | null> } | null;
+  ai: {
+    runs: { system: string; kind: "search" | "model"; measured_on: string; mention_share: number | null; note: AiRunNote | null }[];
+    /** Дата последнего замера; runs пуст, а дата есть: на этой неделе не замеряли. */
+    last_measured_on: string | null;
+    /** Визиты роботов нейросетей по статьям блога; null: данных нет. Только для команды. */
+    robots: number | null;
+  } | null;
+  /** С начала работы: только источники с числами. */
+  start: MetricPeriods[];
+  signals: {
+    built: boolean;
+    items: WeeklySignalItem[];
+    /** Все ли правила посчитаны: иначе «ничего не заметили» сказать нельзя. */
+    complete: boolean;
+    not_counted: { rule: string; system: string; text: string }[];
+    /** Режим поддержки: находки Google приходят только числом по правилу (решение 110). */
+    google_counts: { rule: string; count: number }[];
+  };
+  /** Части, которые сервер не собрал из-за своей ошибки: это не «нет данных» и не ноль. */
+  failed: string[];
+  notes: { code: string; text: string }[];
+  updates: MonthSearchUpdate[];
+  /** Служебное для команды: свежесть источников и сколько статей в каком состоянии. */
+  team: {
+    sources: { key: string; title: string; status: HealthStatus; last_day: string | null; days_missing: number; days_empty: number }[];
+    failed_parts: string[];
+    review: { text: string; count: number }[];
+  };
+}
 export interface TrafficSources {
   status: HealthStatus;
   reason: string | null;
@@ -3746,6 +3857,10 @@ export interface SearchProblem {
   /** Где стоят мертвые ссылки и куда они ведут, только у dead_link. Нет поля: прежний сервер. */
   links?: { page: string; to: string[] }[];
 }
+/** Последняя статья, которую Google не взял; blog: вышла в блоге на поддомене, такие Echo AI не правит. */
+export interface StuckArticle { url: string; title: string | null; blog: boolean; reason: string }
+/** Где статьи, из-за которых стоит выпуск. null: не знаем. */
+export type StuckPlace = "site" | "blog" | "both";
 /** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
   enabled: boolean;
@@ -3761,7 +3876,7 @@ export interface PageWatch {
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
   /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
-  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; min_share: number; blocked: boolean; reason: string | null };
+  gate: { hold_new: boolean; auto: "held" | "released" | null; by: ("share" | "recent" | "owner")[]; stuck: number | null; articles: StuckArticle[]; place: StuckPlace | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
@@ -5380,6 +5495,10 @@ export interface Api {
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
   getMonthlyReport(month: string): Promise<MonthlyReport>;
+  /** GET /api/reports/weekly: отчеты по неделям проекта вкладки (Issue #723). */
+  listWeeklyReports(): Promise<WeeklyReports>;
+  /** GET /api/reports/weekly/{понедельник}: отчет недели; нет отчета: 404 report_not_found. */
+  getWeeklyReport(week: string): Promise<WeeklyReport>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */
@@ -5557,6 +5676,8 @@ export interface Api {
   getEngineState(): Promise<EngineState>;
   /** GET /api/admin/publisher/guard: действует ли запрет отправки, только super_admin. */
   getPublisherGuard(): Promise<PublisherGuard>;
+  /** POST .../guard/hold: включить запрет, даже если он уже действует. window_from: время копии. 400 bad_window: оно в будущем. */
+  holdPublisherGuard(input: { window_from: string }): Promise<PublisherGuard>;
   /** POST .../guard/release: снять запрет. 400: `detail` это код отказа; 409 not_held: уже снят. */
   releasePublisherGuard(input: { note: string; confirmed: boolean; without_ext: boolean }): Promise<PublisherGuard>;
   /** /api/admin/draft-rewrite: переделка черновиков клиентами, только super_admin. */
@@ -5578,6 +5699,7 @@ export interface Api {
   dropAiPanel(clientId: string): Promise<AiPanelAdmin>;
   approveAiPanel(clientId: string): Promise<AiPanelAdmin>;
   setAiPanelQuestion(clientId: string, key: string, text: string): Promise<AiPanelAdmin>;
+  addAiPanelQuestion(clientId: string, text: string, kind: "general" | "branded"): Promise<AiPanelAdmin>;
   removeAiPanelQuestion(clientId: string, key: string): Promise<AiPanelAdmin>;
   /** Названия компании; домены и конкуренты уходят прежними: сервер заменяет весь набор. */
   setAiPanelBrands(clientId: string, brands: string[], keep: Pick<AiPanelDraft, "domains" | "competitors">): Promise<AiPanelAdmin>;
@@ -5686,6 +5808,9 @@ export interface Api {
   clientAsksPdf(clientId: string, codes: string[], version: string): Promise<Blob>;
   sendClientAsks(clientId: string, chatId: string, codes: string[], version: string): Promise<{ result: "sent" | "unknown" }>;
   getGoogleCheck(clientId: string): Promise<GoogleCheck>;
+  /** GET, PUT /api/admin/clients/{id}/index-gate: берет ли Яндекс новые статьи в поиск, раздел «clients» (docs/INDEX-GATE.md). null: порог по умолчанию. */
+  getIndexGate(clientId: string): Promise<IndexGate>;
+  setIndexGate(clientId: string, input: { enabled: boolean; min_share: number | null; min_pages: number | null }): Promise<IndexGate>;
   /** Отметка сотрудника. note: что написал Google, только у found. paused_now: запись поставила паузу публикаций. */
   markGoogleCheck(clientId: string, result: "clean" | "found", note?: string): Promise<GoogleCheck & { paused_now: boolean }>;
   /** Пригласить клиента в его готовый кабинет; у кого аккаунт уже есть, получает сайт сразу. */

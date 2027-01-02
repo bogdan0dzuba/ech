@@ -787,17 +787,19 @@ def view(db: Session, client_id) -> dict:
                                                  PageWatchDay.day >= now().date() - timedelta(days=HISTORY_DAYS))
                       .order_by(PageWatchDay.day)).all()
     by = held_by(row)
+    stuck, place = page_watch_recent.stuck_articles(db, client_id, now()) if "recent" in by else ([], None)
     return {
         "enabled": row.enabled, "not_ready": sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE)),
         "run": {"at": _iso(row.run_at), "status": row.run_status, "error": row.run_error},
         # ни один адрес не проверен: доля неизвестна, а не ноль
         "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
         "yandex_in_search": last.yandex_in_search if last else None, "buckets": last.buckets if last else {},
-        # by: кто держит выпуск (правила проверки, запрет владельца); stuck: скольких последних статей нет у Google
+        # by: кто держит выпуск (правила проверки, запрет владельца); stuck: скольких последних статей нет у Google,
+        # articles: каких, place: где они (site, blog, both)
         "gate": {"hold_new": row.hold_new or bool(by),
                  "auto": "held" if by else "released" if "released" in (row.auto_state, row.recent_state) else None,
                  "by": by + (["owner"] if owner_holds(row, now()) else []),
-                 "stuck": page_watch_recent.look(db, client_id, now()).stuck or None if "recent" in by else None,
+                 "stuck": len(stuck) or None, "articles": stuck, "place": place,
                  "min_share": row.min_share, "blocked": holds(row, now()),
                  "reason": row.gate_reason if row.gate_state else "no_data", "at": _iso(row.gate_at)},
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},

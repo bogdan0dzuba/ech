@@ -35,7 +35,7 @@ LABELS = ["m0", "m1", "v0", "v1", "v1g", "p0", "p1", "p2", "p2b", "p2c", "s1", "
 def label_of(path, params):
     """Какая проба это запрос: по пути и составу полей."""
     if "/management/v1/counter/" in path:
-        return "m1" if params.get("field") == "publisher" else "m0"
+        return "m1" if params.get("field") == "publisher_options" else "m0"
     dims, metrics, filters = params["dimensions"], params["metrics"].split(","), params.get("filters")
     if dims.endswith("startURLPath"):
         if not filters:
@@ -83,7 +83,9 @@ class Metrika:
         c = {"id": COUNTER, "name": "Секретное имя", "site": "lida-ai.ru", "time_zone_name": "Europe/Moscow",
              "time_zone_offset": 180}
         if label == "m1":
-            c["publisher"] = {"enabled": self.enabled, "schema": "json_ld"}
+            c["publisher_options"] = {"enabled": self.enabled, "schema": "json_ld",
+                                      "schema_options": ["microdata", "<b>"]}
+            c["permission"] = "own"
         return {"counter": c}
 
     def report(self, label, params):
@@ -188,7 +190,8 @@ def test_output_has_only_codes_no_pages_numbers_ids_or_token():
     assert "7000" not in out and "31.2" not in out
     assert out.splitlines()[0] == "metrika-probe: schema=1 site=lida days=90 to=2026-12-15"
     assert out.splitlines()[-1] == "done: probes=17 ok=17"
-    assert "m1: http=200 id_ok=1 tz=europe_moscow tz_min=180 pub_keys=1 pub_on=1 pub_schema=json_ld" in out
+    assert ("m1: http=200 id_ok=1 tz=europe_moscow tz_min=180 pub_keys=1 pub_on=1 pub_schema=json_ld "
+            "pub_options=microdata+other perm=own") in out
     assert "p1: http=200 rows=3 sampled=0 rounded=0 query=1 cols=1 order=1" in out
 
 
@@ -352,7 +355,7 @@ def make_site(db, url="https://lida-ai.ru", counter=COUNTER, expires=FAR, token=
 def test_load_target_reads_token_counter_and_goals_without_writing(db):
     cid = make_site(db, picked=[GOAL])
     before = db.scalar(select(Connection.access_token_enc).where(Connection.client_id == cid))
-    assert mp.load_target(db, "lida") == (TOKEN, COUNTER, [GOAL])
+    assert mp.load_target(db, "lida") == (TOKEN, COUNTER, [GOAL], False)
     db.rollback()
     assert db.scalar(select(Connection.access_token_enc).where(Connection.client_id == cid)) == before
 
@@ -427,7 +430,7 @@ def test_main_runs_probes_and_prints_whitelisted_lines(db, capsys):
     assert mp.main(["lida"], api=YandexApi(request=Metrika().request), engine=get_engine(), today=TODAY) == 0
     out = capsys.readouterr().out
     assert all(OUT_RE.fullmatch(line) for line in out.splitlines())
-    assert out.splitlines()[-1] == "done: probes=17 ok=17"
+    assert out.splitlines()[-1] == "done: probes=17 ok=17" and "\na0: write_scope=0\n" in out
     assert str(COUNTER) not in out and TOKEN not in out and str(GOAL) not in out
 
 

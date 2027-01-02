@@ -13,6 +13,7 @@ from test_metrika_collect import make_client
 from test_webmaster_collect import HOST, SITE, FakeSite, FakeWm, setup_client
 
 from echo_api import article_results as ar
+from echo_api import metrika_collect, token_health
 from echo_api import webmaster_collect as wc
 from echo_api.collect_budget import ClientTimeout
 from echo_api.database import session_factory
@@ -505,6 +506,16 @@ def test_lost_shared_threshold_is_noted_for_the_team_and_taken_back(db, monkeypa
     assert state() == "off:no_final_day"
     monkeypatch.setattr(ar, "FINAL_DAYS", 14)
     assert state() is None  # выключено рукой: это решение, а не сбой
+
+
+@pytest.mark.parametrize("name, checked", [("webmaster", True), ("metrika", False)])
+def test_webmaster_collect_checks_the_shared_threshold(db, monkeypatch, name, checked):
+    """Порог сверяет сам суточный сбор Вебмастера: без этого вызова команда о пропавшем пороге не узнает."""
+    module = {"webmaster": wc, "metrika": metrika_collect}[name]
+    monkeypatch.setattr(module, "run", lambda *a, **kw: Counter())
+    assert token_health._collect_yandex(name, name, session_factory, 0.0, 1.0) is False
+    db.expire_all()
+    assert (db.get(JobHealth, "yandex") is not None) is checked
 
 
 def test_missed_reads_do_not_measure_and_do_not_age_the_revision(web, db, gw):

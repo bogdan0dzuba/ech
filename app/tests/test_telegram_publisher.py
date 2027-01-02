@@ -301,6 +301,12 @@ def test_token_never_in_logs_reasons_or_repr(caplog, capsys):
     assert TOKEN.split(":")[1] not in blob
 
 
+def test_reply_itself_has_no_token():
+    """Ответ читают и сводки, и оповещения: токен вырезает сам вызов, а не только канал."""
+    reply = TelegramApi(TelegramConfig(TOKEN), FakeTelegram(["403_echo_token"]).transport).send_message(CHAT, "x")
+    assert reply.description == "Forbidden: bot [токен] was kicked" and TOKEN not in repr(reply)
+
+
 def test_redact_hides_exact_and_token_like_strings():
     assert tp.redact("bot%s/sendMessage" % TOKEN) == "bot[токен]/sendMessage"
     assert tp.redact("ошибка короткий-токен", "короткий-токен") == "ошибка [токен]"  # не похож на токен, но он и есть

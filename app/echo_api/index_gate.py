@@ -282,6 +282,7 @@ def view(db: Session, client_id) -> dict:
         "alert_pending": bool(enabled and gate.alert_pending),
         "publishing_paused": client is not None and client.publishing_paused_at is not None,
         "pause_reason": PAUSE_REASON,
+        "silent": client_id in silent_ids(db),  # ночного расчета и оповещений по проекту нет
     }
 
 

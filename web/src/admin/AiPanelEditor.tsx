@@ -5,6 +5,10 @@ import { useAlive } from "../ui/useAlive";
 import { Banner, ErrorState, LoadingBlock, toast } from "../ui/kit";
 import { issueText, probeErrorText } from "./aiProbeModel";
 
+/** Меньше вопросов о нише утвердить нельзя, поэтому «Убрать» у них есть, только когда их больше (ai_panel.MIN_GENERAL). */
+const MIN_GENERAL = 15;
+type NewQuestion = { text: string; kind: "general" | "branded" };
+
 /** Вопросы одного клиента к нейросетям: подготовить, поправить, утвердить. Нейросети здесь не вызываются. */
 export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onChanged: () => void }) {
   const api = useApi();
@@ -14,6 +18,7 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState<{ key: string; text: string } | null>(null);
+  const [fresh, setFresh] = useState<NewQuestion | null>(null);
   const [names, setNames] = useState<string | null>(null);
 
   const [round, setRound] = useState(0);
@@ -24,15 +29,16 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
     return () => { active = false; };
   }, [api, clientId, round]);
 
-  async function act(work: () => Promise<AiPanelAdmin>, done?: string) {
+  const clear = () => { setEdit(null); setFresh(null); setNames(null); };
+  /** `saved` убирает только сохраненную правку: набранное рядом остается. */
+  async function act(work: () => Promise<AiPanelAdmin>, done?: string, saved: () => void = clear) {
     setBusy(true);
     setError(null);
     try {
       const next = await work();
       if (!alive.current) return;
       setPanel(next);
-      setEdit(null);
-      setNames(null);
+      saved();
       if (done) toast(done);
       onChanged();
     } catch (e) {
@@ -56,7 +62,7 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
     );
   }
   const brands = names ?? shown.brands.join("\n");
-  const unsaved = (names !== null && names !== shown.brands.join("\n")) || edit !== null;
+  const unsaved = (names !== null && names !== shown.brands.join("\n")) || edit !== null || fresh !== null;
   return (
     <div className="stack">
       {draft && draft.problems.length > 0 && (
@@ -74,13 +80,17 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
           <span className="hint" id={`names-h-${clientId}`}>Каждое название с новой строки. По ним видно, назвала ли нейросеть компанию.</span>
           {names !== null && names !== shown.brands.join("\n") && (
             <div className="row"><button type="button" className="btn sm" disabled={busy}
-              onClick={() => void act(() => api.setAiPanelBrands(clientId, names.split("\n").map((x) => x.trim()).filter(Boolean), draft), "Названия сохранены")}>Сохранить названия</button></div>
+              onClick={() => void act(() => api.setAiPanelBrands(clientId, names.split("\n").map((x) => x.trim()).filter(Boolean), draft), "Названия сохранены", () => setNames(null))}>Сохранить названия</button></div>
           )}
         </div>
       ) : <p className="small">Компанию называют: {shown.brands.join(", ") || "нет данных"}.</p>}
-      <Questions panel={shown} editable={!!draft} busy={busy} edit={edit} setEdit={setEdit}
-        onSave={(key, text) => void act(() => api.setAiPanelQuestion(clientId, key, text), "Вопрос сохранен")}
-        onRemove={(key) => void act(() => api.removeAiPanelQuestion(clientId, key), "Вопрос убран")} />
+      <Questions panel={shown} editable={!!draft} busy={busy || fresh !== null} edit={edit} setEdit={setEdit}
+        onSave={(key, text) => void act(() => api.setAiPanelQuestion(clientId, key, text), "Вопрос сохранен", () => setEdit(null))}
+        onRemove={(key) => void act(() => api.removeAiPanelQuestion(clientId, key), "Вопрос убран", () => {})} />
+      {draft && (fresh === null
+        ? <div className="row"><button type="button" className="btn sm" disabled={busy || edit !== null} onClick={() => setFresh({ text: "", kind: "general" })}>Добавить вопрос</button></div>
+        : <AddQuestion value={fresh} busy={busy} onChange={setFresh} onCancel={() => { setFresh(null); setError(null); }}
+            onAdd={() => void act(() => api.addAiPanelQuestion(clientId, fresh.text.trim(), fresh.kind), "Вопрос добавлен", () => setFresh(null))} />)}
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="row">
         {draft ? (
@@ -96,6 +106,24 @@ export function AiPanelEditor({ clientId, onChanged }: { clientId: string; onCha
   );
 }
 
+function AddQuestion({ value, busy, onChange, onAdd, onCancel }: { value: NewQuestion; busy: boolean; onChange: (v: NewQuestion) => void; onAdd: () => void; onCancel: () => void }) {
+  return (
+    <form className="stack" aria-label="Новый вопрос" onSubmit={(e) => { e.preventDefault(); onAdd(); }}>
+      <textarea className="input" rows={3} maxLength={300} aria-label="Новый вопрос" value={value.text} disabled={busy} autoFocus onChange={(e) => onChange({ ...value, text: e.target.value })} />
+      <fieldset className="stack" style={{ border: 0, margin: 0, padding: 0 }} disabled={busy}>
+        <legend className="small">О чем вопрос</legend>
+        {([["general", "О нише: как спрашивает покупатель, без названия компании"], ["branded", "О компании: с ее названием или сайтом"]] as const).map(([kind, label]) => (
+          <label key={kind} className="check-row"><input type="radio" name="new-question-kind" checked={value.kind === kind} onChange={() => onChange({ ...value, kind })} /><span>{label}</span></label>
+        ))}
+      </fieldset>
+      <div className="row">
+        <button type="submit" className="btn sm" disabled={busy || value.text.trim() === ""}>Добавить</button>
+        <button type="button" className="btn ghost sm" disabled={busy} onClick={onCancel}>Отмена</button>
+      </div>
+    </form>
+  );
+}
+
 function Questions({ panel, editable, busy, edit, setEdit, onSave, onRemove }: {
   panel: AiPanelDraft;
   editable: boolean;
@@ -105,6 +133,7 @@ function Questions({ panel, editable, busy, edit, setEdit, onSave, onRemove }: {
   onSave: (key: string, text: string) => void;
   onRemove: (key: string) => void;
 }) {
+  const spare = panel.questions.filter((q) => q.kind === "general").length > MIN_GENERAL;
   return (
     <ol className="probe-questions" aria-label="Вопросы нейросетям">
       {panel.questions.map((q, i) => (
@@ -124,7 +153,7 @@ function Questions({ panel, editable, busy, edit, setEdit, onSave, onRemove }: {
               {editable && (
                 <span className="probe-act">
                   <button type="button" className="btn ghost sm" disabled={busy || edit !== null} aria-label={`Изменить вопрос ${i + 1}`} onClick={() => setEdit({ key: q.key, text: q.text })}>Изменить</button>
-                  {q.kind === "branded" && <button type="button" className="btn ghost sm" disabled={busy || edit !== null} aria-label={`Убрать вопрос ${i + 1}`} onClick={() => onRemove(q.key)}>Убрать</button>}
+                  {(q.kind === "branded" || spare) && <button type="button" className="btn ghost sm" disabled={busy || edit !== null} aria-label={`Убрать вопрос ${i + 1}`} onClick={() => onRemove(q.key)}>Убрать</button>}
                 </span>
               )}
             </div>

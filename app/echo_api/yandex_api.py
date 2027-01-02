@@ -24,6 +24,9 @@ METRIKA_COUNTERS_PLAIN = "https://api-metrika.yandex.net/management/v1/counters?
 METRIKA_PING = "https://api-metrika.yandex.net/management/v1/counters?per_page=1"
 METRIKA_CREATE = "https://api-metrika.yandex.net/management/v1/counters"
 METRIKA_COUNTER = "https://api-metrika.yandex.net/management/v1/counter/%d"
+# настройка контентной аналитики приходит только по запросу поля (проверено живым ответом 02.01.2027)
+METRIKA_COUNTER_READING = METRIKA_COUNTER + "?field=publisher_options"
+METRIKA_COUNTER_FULL = METRIKA_COUNTER + "?field=publisher_options,mirrors,goals,filters,operations"
 METRIKA_GOALS = "https://api-metrika.yandex.net/management/v1/counter/%d/goals"
 METRIKA_STAT = "https://api-metrika.yandex.net/stat/v1/data"
 METRIKA_MAX_VALUE = 10**15  # больше этого число отчета не принимается (предел site_health 10**12 с запасом)
@@ -881,14 +884,15 @@ class YandexApi:
                 "withheld": data.get("contains_sensitive_data") is True}
 
     def metrika_counter_settings(self, token, counter_id):
-        """GET /management/v1/counter/{id} без дополнительных полей: часовой пояс счетчика и признак «контентная
-        аналитика включена» (Issue #858). {"tz": имя пояса или None, "publisher": True, False или None}. None = в ответе
-        поля нет или оно непонятно: «не известно», а не «выключено». Номер в ответе должен совпасть с запрошенным."""
+        """GET /management/v1/counter/{id} с полем publisher_options: часовой пояс счетчика и признак
+        «контентная аналитика включена» (Issues #858, #2193). {"tz": имя пояса или None, "publisher": True,
+        False или None}. None = в ответе поля нет или оно непонятно: «не известно», а не «выключено». Номер в
+        ответе должен совпасть с запрошенным."""
         try:
             cid = _positive_id(counter_id)
         except ValueError:
             raise ApiError("bad_counter") from None
-        data = self._metrika_read(token, METRIKA_COUNTER % cid)
+        data = self._metrika_read(token, METRIKA_COUNTER_READING % cid)
         try:
             c = data["counter"]
             if _positive_id(c["id"]) != cid:
@@ -897,9 +901,41 @@ class YandexApi:
             raise ApiError("bad_response") from None
         name = c.get("time_zone_name")
         tz = name if isinstance(name, str) and re.fullmatch(r"[A-Za-z_]{2,20}/[A-Za-z_0-9+-]{2,30}", name) else None
-        pub = c.get("publisher")
+        pub = c.get("publisher_options")
         enabled = pub.get("enabled") if isinstance(pub, dict) else None
         return {"tz": tz, "publisher": enabled if isinstance(enabled, bool) else None}
+
+    def metrika_reading_settings(self, token, counter_id):
+        """Настройка контентной аналитики и весь счетчик для сверки после записи: {"counter": ответ как есть, "on":
+        True, False или None (поля нет), "schema": слово строчными или None, "options": слова разметки в написании
+        Метрики}. Мимо памяти ответов AccountApi: после записи нужен свежий ответ."""
+        cid = _positive_id(counter_id)
+        status, data = self._write_call("GET", METRIKA_COUNTER_FULL % cid, token)
+        self._metrika_written(status)
+        try:
+            c = data["counter"]
+            if _positive_id(c["id"]) != cid:
+                raise ValueError("id")
+            pub = c.get("publisher_options")
+            pub = pub if isinstance(pub, dict) else {}
+            on, schema, options = pub.get("enabled"), pub.get("schema"), pub.get("schema_options")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise ApiError("bad_response") from None
+        return {"counter": c, "on": on if isinstance(on, bool) else None,
+                "schema": schema.lower() if isinstance(schema, str) else None,
+                "options": [o for o in options if isinstance(o, str)] if isinstance(options, list) else []}
+
+    def metrika_update_counter(self, token, counter_id, fields):
+        """PUT /management/v1/counter/{id}, право metrika:write: меняет названные поля. На живом счетчике не проверено,
+        остаются ли прежними неназванные: вызывающий перечитывает счетчик (counter_reading). Ошибки как у
+        metrika_create_counter; unavailable: исход неизвестен."""
+        status, _ = self._write_call("PUT", METRIKA_COUNTER % _positive_id(counter_id), token, {"counter": fields})
+        self._metrika_written(status)
+
+    @staticmethod
+    def _metrika_written(status):
+        if not 200 <= status < 300:
+            raise ApiError({403: "forbidden", 404: "not_found"}.get(status, "rejected"))
 
     def metrika_reading_on(self, token, counter_id, date_from, date_to):
         """Отдает ли счетчик контентную аналитику (Issue #2193): самый простой отчет, адрес материала и просмотры, без

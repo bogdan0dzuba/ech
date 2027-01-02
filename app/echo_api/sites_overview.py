@@ -77,7 +77,8 @@ RENEW_DAYS = 14  # за столько дней до конца тарифа (н
 # клиент по ссылке еще не ответил: pending (ссылку только создали, входа не было), opened (Яндекс не тронут, но другой
 # шаг клиент уже прошел), waiting (вошел в Яндекс, ждем возврата), expired (вход начал и не закончил)
 _LINK_OPEN = ("pending", "opened", "waiting", "expired")
-_BY_LINK = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешение клиент дает по новой ссылке
+# разрешение клиент дает по новой ссылке
+_BY_LINK = ("write_consent", "grant_counter_write", "grant_webmaster", "grant_counter_reading")
 
 
 def _source(states: list[str]) -> str:

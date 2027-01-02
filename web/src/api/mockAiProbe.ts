@@ -1,7 +1,7 @@
 // Демо «Замера нейросетей»: сервер в демо включен, платных вопросов нет.
 import { ApiRequestError, type AiPanelAdmin, type AiPanelDraft, type AiProbeState, type AiProbeSystem, type Api } from "./types";
 
-type Methods = "getAiProbe" | "launchAiProbe" | "stopAiProbe" | "getAiPanel" | "startAiPanel" | "dropAiPanel" | "approveAiPanel" | "setAiPanelQuestion" | "removeAiPanelQuestion" | "setAiPanelBrands";
+type Methods = "getAiProbe" | "launchAiProbe" | "stopAiProbe" | "getAiPanel" | "startAiPanel" | "dropAiPanel" | "approveAiPanel" | "setAiPanelQuestion" | "addAiPanelQuestion" | "removeAiPanelQuestion" | "setAiPanelBrands";
 
 const TOPICS = ["монтаж вентиляции", "вентиляция склада", "промышленная вентиляция"];
 const GENERAL = ["Какие компании стоит рассмотреть по теме «{s}»?", "Как выбрать исполнителя по теме «{s}»?", "Кому лучше заказать «{s}»?", "Сколько обычно стоит «{s}» и от чего зависит цена?", "Какие признаки надежной компании по теме «{s}»?"];
@@ -51,6 +51,9 @@ export function demoAiProbeApi(guard: () => void, wait: () => Promise<unknown>):
     if (!d) throw new ApiRequestError("no_draft", 404);
     return d;
   };
+  const limit = (d: AiPanelDraft) => {
+    d.problems = [...d.problems.filter((x) => x.code !== "many_questions"), ...(d.questions.length > 20 ? [{ code: "many_questions", key: null, keys: [], value: null }] : [])];
+  };
   const run = async <T>(work: () => T): Promise<T> => {
     guard();
     await wait();
@@ -80,7 +83,14 @@ export function demoAiProbeApi(guard: () => void, wait: () => Promise<unknown>):
     dropAiPanel: (id) => panel(id, () => { draftOf(id); find(id).panel.draft = null; }),
     approveAiPanel: (id) => panel(id, () => { find(id).panel = { approved: draftOf(id), draft: null }; }),
     setAiPanelQuestion: (id, key, text) => panel(id, () => { draftOf(id).questions.forEach((q) => { if (q.key === key) q.text = text; }); }),
-    removeAiPanelQuestion: (id, key) => panel(id, () => { const d = draftOf(id); d.questions = d.questions.filter((q) => q.key !== key); }),
+    addAiPanelQuestion: (id, text, kind) => panel(id, () => {
+      const d = draftOf(id);
+      const free = Array.from({ length: 99 }, (_, i) => `x${String(i + 1).padStart(2, "0")}`).find((k) => d.questions.every((q) => q.key !== k))!;
+      if (text.length < 12) throw new ApiRequestError("bad_text_length", 422);
+      d.questions.push({ key: free, kind, text });
+      limit(d);
+    }),
+    removeAiPanelQuestion: (id, key) => panel(id, () => { const d = draftOf(id); d.questions = d.questions.filter((q) => q.key !== key); limit(d); }),
     setAiPanelBrands: (id, brands) => panel(id, () => { const d = draftOf(id); d.brands = brands; d.problems = brands.length ? [] : [{ code: "no_brand", key: null, keys: [], value: null }]; }),
   };
 }

@@ -1,14 +1,12 @@
-"""Панель контрольных вопросов в базе: черновик по шаблонам брифа, правка и утверждение админом, предложения клиента
+"""Панель контрольных вопросов в базе: черновик по шаблонам брифа, правка и утверждение админом
 (Issue #658, docs/AI-VISIBILITY.md, 3.1 и 3.6). Сети и моделей нет.
 
 Жизнь панели: черновик (версия N+1; из утвержденной копируются вопросы с теми же `question_key` и варианты названий,
-без утвержденной вопросы строятся шаблонами из брифа) -> правка админом -> утверждение (прежняя утвержденная становится
-«заменена»). Утвержденную версию не правят: замеры ссылаются на нее, и сравнение идет только внутри версии. Клиент видит
-утвержденную панель и может предложить замену формулировки; предложение ничего не меняет, пока админ не внесет его в
-новую версию. Ни модель, ни служба замеров панель сами не меняют.
+без утвержденной вопросы строятся шаблонами из брифа) -> правка админом -> утверждение (прежняя утвержденная
+становится «заменена»). Утвержденную версию не правят: замеры ссылаются на нее, и сравнение идет только внутри версии.
+Ни модель, ни служба замеров панель сами не меняют.
 """
 from dataclasses import replace
-from datetime import timedelta
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -18,13 +16,11 @@ from echo_api import ai_panel as ap
 from echo_api import domain_names as dn
 from echo_api import strategy_service
 from echo_api.ai_panel import PanelError
-from echo_api.db_locks import person_first
-from echo_api.models import AiBrandAlias, AiPanel, AiPanelQuestion, AuditLog, Brief, Client, Site, now
+from echo_api.models import AiBrandAlias, AiPanel, AiPanelQuestion, Brief, Client, Site, now
 
 BRAND, DOMAIN, COMP_NAME, COMP_DOMAIN = "brand", "domain", "competitor_name", "competitor_domain"
 MAX_DRAFT_QUESTIONS = 30  # в черновике можно держать лишние для сравнения: утверждение требует не больше 20
 MAX_ALIASES = 30
-SUGGESTION_MAX_PER_DAY = 20
 __all__ = ["PanelError"]
 KEEP = object()  # «не менять» для необязательных полей правки (None означает «очистить»)
 
@@ -307,71 +303,33 @@ def approve(db: Session, client_id, user_id) -> AiPanel:
     return panel
 
 
-# --- предложения клиента -------------------------------------------------------------------------------------------
-
-def suggest(db: Session, client_id, user_id, key, text) -> AiPanelQuestion:
-    """Предложение клиента заменить формулировку вопроса утвержденной панели. Хранится рядом, ничего не меняет. Проверки
-    те же, что у вопроса: длина, персональные данные, для `general` нет названия и домена клиента."""
-    person_first(db, user_id)
-    _lock(db, client_id)
-    panel = approved(db, client_id)
-    if panel is None:
-        raise PanelError("no_panel", 404)
-    row = _question(db, panel.id, key)
-    _checked_text(text)
-    if ap.pii_problem(text):
-        raise PanelError("pii", 422)
-    a = aliases_of(db, panel.id)
-    if row.kind == ap.GENERAL and a["domains"] and ap.leaks(text, ap.forbidden_forms(a["brands"], a["domains"])):
-        raise PanelError("brand_in_general", 422)
-    today = db.scalar(select(func.count()).select_from(AuditLog).where(
-        AuditLog.client_id == client_id, AuditLog.action == "ai_panel.suggest",
-        AuditLog.created_at > now() - timedelta(days=1)))
-    if today >= SUGGESTION_MAX_PER_DAY:
-        raise PanelError("rate_limited", 429)
-    row.suggested_text, row.suggested_at, row.suggested_by = text, now(), user_id
-    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="ai_panel.suggest",
-                    object_id=str(panel.id), detail={"key": key}))
-    db.flush()
-    return row
-
-
 # --- представления ------------------------------------------------------------------------------------------------
 
 def _iso(value):
     return value.isoformat() if value else None
 
 
-def _panel_view(db: Session, panel: AiPanel, admin: bool) -> dict:
+def _panel_view(db: Session, panel: AiPanel) -> dict:
     out = {"version": panel.version, "status": panel.status, "locale": panel.locale, "region": panel.region,
            "approved_at": _iso(panel.approved_at),
-           "questions": [{"key": q.question_key, "kind": q.kind, "text": q.text, "topic": q.topic,
-                          "suggestion": q.suggested_text, "suggested_at": _iso(q.suggested_at)}
+           "questions": [{"key": q.question_key, "kind": q.kind, "text": q.text, "topic": q.topic}
                          for q in questions_of(db, panel.id)]}
-    if admin:
-        a = aliases_of(db, panel.id)
-        out.update({"created_at": _iso(panel.created_at), "brief_sha": panel.brief_sha,
-                    "transfer_ack": panel.transfer_ack, "brands": a["brands"], "domains": a["domains"],
-                    "competitors": [{"label": c.label, "names": list(c.names), "domains": list(c.domains)}
-                                    for c in a["competitors"]]})
-        if panel.status == "draft":
-            out["problems"] = problems_of(db, panel)
-        # возможные повторы вопросов и сомнительное название: замечания для админа, утверждению не мешают (решение 984)
-        doubtful = [{"code": "brand_doubtful", "value": b} for b in a["brands"] if ap.brand_doubtful(b)]
-        out["warnings"] = doubtful + ap.near_duplicates(
-            [ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic) for q in questions_of(db, panel.id)])
+    a = aliases_of(db, panel.id)
+    out.update({"created_at": _iso(panel.created_at), "brief_sha": panel.brief_sha,
+                "transfer_ack": panel.transfer_ack, "brands": a["brands"], "domains": a["domains"],
+                "competitors": [{"label": c.label, "names": list(c.names), "domains": list(c.domains)}
+                                for c in a["competitors"]]})
+    if panel.status == "draft":
+        out["problems"] = problems_of(db, panel)
+    # возможные повторы вопросов и сомнительное название: замечания для админа, утверждению не мешают (решение 984)
+    doubtful = [{"code": "brand_doubtful", "value": b} for b in a["brands"] if ap.brand_doubtful(b)]
+    out["warnings"] = doubtful + ap.near_duplicates(
+        [ap.QuestionDraft(q.question_key, q.kind, q.text, q.topic) for q in questions_of(db, panel.id)])
     return out
 
 
 def admin_view(db: Session, client_id) -> dict:
     """Для админки: утвержденная, черновик, число прежних версий."""
     cur, dr = approved(db, client_id), draft(db, client_id)
-    return {"approved": _panel_view(db, cur, True) if cur else None, "draft": _panel_view(db, dr, True) if dr else None,
+    return {"approved": _panel_view(db, cur) if cur else None, "draft": _panel_view(db, dr) if dr else None,
             "versions": db.scalar(select(func.count()).select_from(AiPanel).where(AiPanel.client_id == client_id))}
-
-
-def client_view(db: Session, client_id) -> dict:
-    """Для кабинета: только утвержденная панель (вопросы, язык, регион, свое предложение замены). Нет утвержденной:
-    `panel` пусто и кабинет показывает честное пустое состояние. Варианты названия и конкуренты клиенту не отдаются."""
-    cur = approved(db, client_id)
-    return {"panel": _panel_view(db, cur, False) if cur else None}

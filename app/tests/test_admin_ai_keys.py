@@ -186,9 +186,6 @@ CLIENTS = {("/api/admin/clients", "GET"),
            ("/api/admin/clients/{client_id}/webmaster-queries", "GET"),
            # подробности Вебмастера: проблемы сайта, события страниц, внешние ссылки (Issue #973), раздел «clients»
            ("/api/admin/clients/{client_id}/webmaster-details", "GET"),
-           # входящие ссылки сайта и страницы для ссылок на статью (Issue #971), раздел «clients»
-           ("/api/admin/clients/{client_id}/site-links", "GET"),
-           ("/api/admin/clients/{client_id}/site-links/suggest", "GET"),
            ("/api/admin/clients/{client_id}/strategy-topics", "POST"),
            ("/api/admin/clients/{client_id}/strategy-month", "PUT"),
            ("/api/admin/clients/{client_id}/strategy-reviews", "POST"),
@@ -210,8 +207,6 @@ CLIENTS = {("/api/admin/clients", "GET"),
            # выводы из замеров нейросетей, только чтение (Issue #972)
            ("/api/admin/clients/{client_id}/ai-insights/gaps", "GET"),
            ("/api/admin/clients/{client_id}/ai-insights/sources", "GET"),
-           ("/api/admin/clients/{client_id}/ai-insights/order", "GET"),
-           ("/api/admin/clients/{client_id}/ai-insights/compare", "GET"),
            ("/api/admin/clients/{client_id}/ai-insights/services", "GET"),
            # калитка выпуска по индексации (Issue #609, решение 147), раздел «clients»
            ("/api/admin/clients/{client_id}/index-gate", "GET"),
@@ -278,7 +273,7 @@ SUPER_ONLY = {
     ("/api/admin/engine", "GET"),  # «Состояние движка» (Issue #1100)
     ("/api/admin/clients/{client_id}/hidden", "POST"),  # скрыть проект от остальных администраторов (Issue #1671)
     # лимиты расходов на замеры нейросетей и флаг live: только суперадмин (Issue #661)
-    ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/limits", "PUT"), ("/api/admin/ai-probe/live", "PUT"),
+    ("/api/admin/ai-probe", "GET"), ("/api/admin/ai-probe/live", "PUT"),
     ("/api/admin/ai-probe/launch", "POST"),
     ("/api/admin/draft-rewrite", "GET"), ("/api/admin/draft-rewrite", "PUT"),
     ("/api/admin/draft-rewrite/pictures", "PUT"),
